@@ -128,13 +128,19 @@ resource "terraform_data" "addon_update_with_grafana" {
   }
 
   provisioner "local-exec" {
+    environment = {
+      REGION               = var.aws_region
+      EKS_CLUSTER_NAME     = self.input.cluster_name
+      ADDON_NAME           = self.input.addon_name
+      CONFIGURATION_VALUES = self.input.configuration_values
+    }
     command = <<-EOT
       aws eks update-addon \
-        --cluster-name ${self.input.cluster_name} \
-        --addon-name ${self.input.addon_name} \
-        --configuration-values '${self.input.configuration_values}' \
+        --cluster-name="$EKS_CLUSTER_NAME" \
+        --addon-name="$ADDON_NAME" \
+        --configuration-values="$CONFIGURATION_VALUES" \
         --resolve-conflicts OVERWRITE \
-        --region ${var.aws_region}
+        --region="$REGION"
     EOT
   }
 

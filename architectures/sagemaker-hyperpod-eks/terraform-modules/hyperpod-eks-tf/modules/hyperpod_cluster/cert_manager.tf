@@ -67,8 +67,12 @@ resource "null_resource" "wait_for_cert_manager" {
   count = var.enable_cert_manager ? 1 : 0
 
   provisioner "local-exec" {
+    environment = {
+      REGION           = data.aws_region.current.region
+      EKS_CLUSTER_NAME = var.eks_cluster_name
+    }
     command = <<-EOT
-      aws eks update-kubeconfig --region ${data.aws_region.current.region} --name ${var.eks_cluster_name}
+      aws eks update-kubeconfig --region="$REGION" --name="$EKS_CLUSTER_NAME"
       echo "Waiting for cert-manager deployments to be ready..."
       kubectl wait --for=condition=available deployment/cert-manager -n cert-manager --timeout=300s
       kubectl wait --for=condition=available deployment/cert-manager-cainjector -n cert-manager --timeout=300s
