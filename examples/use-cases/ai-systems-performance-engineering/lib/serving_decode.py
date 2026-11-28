@@ -21,6 +21,7 @@ import sys
 import time
 import urllib.request
 
+import charts
 from serving_metrics import decode_record, snapshot
 import workshop
 
@@ -146,6 +147,20 @@ def row_line(summary):
             f"{summary['tokens_per_second_per_gpu']:>23,.0f}   {mbu_text(summary['mbu'])}")
 
 
+def chart_lines(summaries):
+    first = summaries[0]['tokens_per_second_per_gpu']
+    rows = []
+    for summary in summaries:
+        count, rate = summary['requests_per_gpu'], summary['tokens_per_second_per_gpu']
+        detail = f"MBU {mbu_text(summary['mbu'])}"
+        if summary is not summaries[0]:
+            detail = f'{rate / first:.1f}x one request, ' + detail
+        rows.append(dict(label=f"{count} request{'s' if count > 1 else ''} per GPU", value=rate,
+                         text=f'{rate:,.0f}  ({detail})'))
+    return charts.bar_chart('Decode tokens/s per GPU by requests per GPU (higher is better)', rows,
+                            'tokens/s per GPU')
+
+
 def wait_for_servers(process, endpoints):
     """The seconds until every server answers /health. Raises ServingFailed when the step ends or time runs out."""
     started, report = time.monotonic(), REPORT_SECONDS
@@ -232,12 +247,16 @@ def run():
         process = subprocess.Popen(['bash', str(LAB / '8.serve-llm.sh')], stdin=subprocess.DEVNULL, stdout=log,
                                    stderr=subprocess.STDOUT, env=dict(env, VLLM_IMAGE=str(image), SERVING_RUN=run_dir.name))
     try:
-        return measure(process, run_dir, record, ceiling)
+        code = measure(process, run_dir, record, ceiling)
     finally:
         # The servers are tasks of the step, so they end with its srun; salloc then releases the nodes.
         print('[aim347] stopping the servers', flush=True)
         process.terminate()
         process.wait()
+    if code == 0:
+        print()
+        print('\n'.join(chart_lines(record['levels'])))
+    return code
 
 
 def main(argv=None):

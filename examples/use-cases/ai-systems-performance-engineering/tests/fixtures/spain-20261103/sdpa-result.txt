@@ -1,0 +1,32 @@
+sdpa (efa, sdpa attention, no saving)
+  timed updates 2-5            3.39 s  (262,016 targets)
+  tokens/s                     77,275
+  GPU-seconds per 1M tokens    207
+  MFU                          27.3 %  (11.48 GFLOP per token, dense BF16 peak 202.8 TFLOP/s per GPU, estimated)
+  share of your GEMM peak      33.0 %  (your GEMM peak 167.9 TFLOP/s per GPU)
+  peak memory (largest rank)   8.34 GiB
+  NCCL network                 no "Using network" lines in the log
+  provider                     not reported
+  protocol                     not reported
+  NCCL_PROTO                   not set on any rank
+  channels sending from GPU memory (/GDRDMA)  0 of 0 network channel lines
+  EFA bytes during the run     EFA counters unavailable on both nodes
+  stage efa has no rows to compare losses with; run bash tools/run.sh efa first
+
+One update: the model's arithmetic at your GEMM peak, and the rest (mean of the timed updates)
+  efa, 2,048 positions   ███▒▒▒▒▒▒▒▒▒▒▒                                                       1.44 s
+                         █ arithmetic at your GEMM peak 0.28 s   ▒ the rest 1.16 s
+  sdpa, 2,048 positions  ███▒▒▒▒▒                                                             0.85 s
+                         █ arithmetic at your GEMM peak 0.28 s   ▒ the rest 0.57 s
+                         one cell = 0.1 s
+
+Peak memory of the largest rank
+  efa (eager attention)  █████████████████████████████████████████████████████▍            26.68 GiB
+  sdpa (sdpa attention)  ████████████████▋                                                 8.34 GiB
+                         one cell = 0.5 GiB
+
+How much faster than baseline? Each bar adds one step (your runs, same work on the same two nodes)
+  baseline (socket, eager)  ██████████                                          1.00x
+  efa (efa, eager)          ██████████░░░░░░░░░░░░░                             2.29x  (EFA +1.29x)
+  sdpa (efa, sdpa)          ██████████░░░░░░░░░░░░░▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓             3.89x  (SDPA +1.60x)
+                            █ baseline 1.00x   ░ EFA +1.29x   ▓ SDPA +1.60x   one cell = 0.1x
