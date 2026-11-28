@@ -14,11 +14,22 @@ The lab assumes that you own the cluster for the session: one login node and two
 | `common.sh`, `torch-node.sh`, `sweep-rank.sh`, `instance-type.sh` | Slurm and container plumbing for the jobs |
 | `check5.sh` | Check 5 of the health suite (two-node NCCL all-reduce) with EFA counter deltas |
 | `plugin-state.sh`, `recover-checkpoint.py` | The change and the repair of Incidents 1 and 2 |
+| `setup.sh` | Set-up of the lab on an AWS PCS cluster, run on the login node |
 | `setup-node.sh`, `prejob-prolog.sh`, `profile.sh` | Node preparation, the pre-job health check and the login profile |
 | `efa-counters.py`, `summarize.py`, `inventory.sh` | Measurements and summaries |
 | `Dockerfile`, `requirements.txt`, `pins.env` | The two container images and their pins |
 
 ## Set up
+
+On an AWS PCS cluster, run [setup.sh](setup.sh) as `ubuntu` on the login node, in this directory of a checkout of this repository that `ubuntu` owns:
+
+```bash
+bash setup.sh
+```
+
+It waits for the two GPU nodes of the partition (`AIM344_PARTITION`, default `gpu`), does the four steps below, saves a Check 6 record of the target node and runs the healthy jobs once. Its last line is `The lab is ready. Open a new shell to load the lab environment.` After a failure, fix the cause and run it again. The script runs `git` in the checkout: it installs the tracked files of this directory at the checked-out commit, and it fetches the health suite commit of [pins.env](pins.env) into the checkout.
+
+On another Slurm cluster with Pyxis and Enroot, do the steps yourself:
 
 1. Build both targets of the [Dockerfile](Dockerfile) (`nccl-baseline` and `aim344`), import them with `enroot import`, and copy `aim344.sqsh` and `nccl-baseline.sqsh` to `/opt/aim344` on both GPU nodes.
 2. Copy this directory to `/opt/aim344/device-recovery/companion` on the login node and both GPU nodes, and unpack the health suite archive under `/opt/aim344-healthcheck` on the login node, where `check5.sh` starts Check 5.
@@ -34,8 +45,6 @@ The lab assumes that you own the cluster for the session: one login node and two
     export AIM344_SUITE_ENTRY=/opt/aim344-healthcheck/validation/gpu-cluster-healthcheck/gpu-healthcheck.sh
     export HEALTHCHECK_EXPECTED_EFA_COUNT=2 FI_EFA_USE_HUGE_PAGE=0 NCCL_PROTO=Simple
     ```
-
-The workshop's package builder does these steps for an AWS PCS cluster.
 
 ## Run
 
@@ -80,4 +89,4 @@ After the reboot, run Checks 2 and 6 on the node (`bash lab.sh collect 2`, `bash
 
 ## Tests
 
-`python3 -m unittest discover -s tests` checks the scripts' syntax, starts each incident of `job.sh` against stub `srun` and `scontrol` commands, and reads a kernel log saved by `lab.sh collect kernel`. It needs no GPU. The incidents themselves were measured on g7.48xlarge; a change to `job.sh`, `lab.sh` or `workload.py` needs a run on a GPU pair.
+`python3 -m unittest discover -s tests` checks the scripts' syntax, starts each incident of `job.sh` against stub `srun` and `scontrol` commands, derives `lab.env` with `setup.sh` from stub output, and reads a kernel log saved by `lab.sh collect kernel`. It needs no GPU. The incidents themselves were measured on g7.48xlarge; a change to `job.sh`, `lab.sh` or `workload.py` needs a run on a GPU pair.
