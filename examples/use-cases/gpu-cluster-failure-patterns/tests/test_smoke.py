@@ -111,6 +111,36 @@ class Smoke(unittest.TestCase):
             found = subprocess.run(['grep', '-E', 'NVRM|Xid', record], capture_output=True, text=True)
             self.assertEqual(found.stdout.strip(), kernel_line)
 
+    def test_setup_derives_lab_env_from_the_target_node(self):
+        # print_lab_env is the part of setup.sh that reads only srun and scontrol output, so it runs against stubs.
+        (function,) = re.findall(r'^print_lab_env\(\) \{\n.*?^\}\n', (LAB / 'setup.sh').read_text(), re.M | re.S)
+        script = ('set -euo pipefail\npartition=gpu lab=/opt/lab SLURM_BIN=/opt/slurm/bin\n'
+                  f'{function}print_lab_env gpu-1 gpu-2\n')
+        # Slurm prints a node's GPUs with or without a type, and with the sockets they sit on.
+        for gres in ('gpu:8', 'gpu:l4:8(S:0-1)'):
+            with tempfile.TemporaryDirectory() as home:
+                # The stubs answer for the node they are asked about, and the peer's values differ from the target's.
+                node = f'NodeName=gpu-1 CPUAlloc=0 CPUEfctv=190 CPUTot=192 CPULoad=0.10 Gres={gres} NodeAddr=10.0.0.1'
+                peer = 'NodeName=gpu-2 CPUAlloc=0 CPUEfctv=96 CPUTot=96 CPULoad=0.10 Gres=gpu:4 NodeAddr=10.0.0.2'
+                for name, text in (
+                        ('srun', '#!/bin/bash\ncase " $* " in\n'
+                                 "  *' --nodelist=gpu-1 '*) echo '2 rdmap83s0 ens5' ;;\n"
+                                 "  *) echo '1 rdmap99s0 ens9' ;;\nesac\n"),
+                        ('scontrol', '#!/bin/bash\n'
+                                     f"if [[ $* == 'show node gpu-1 -o' ]]; then echo '{node}'; else echo '{peer}'; fi\n")):
+                    Path(home, name).write_text(text)
+                    Path(home, name).chmod(0o755)
+                env = dict(os.environ, PATH=f'{home}:{os.environ["PATH"]}')
+                result = subprocess.run(['bash', '-c', script], env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                for text in ('export LAB_DIR=/opt/lab\n',
+                             'export PARTITION=gpu GPUS_PER_NODE=8 CPUS_PER_RANK=24 MEMORY_PER_NODE=0\n',
+                             'AIM344_TARGET_NODE=gpu-1 AIM344_PEER_NODE=gpu-2 AIM344_EFA_DEVICE=rdmap83s0\n',
+                             'export AIM344_SLURM_BIN=/opt/slurm/bin\n',
+                             'AIM344_EXPECTED_EFA_DEVICES=2 HEALTHCHECK_EXPECTED_EFA_COUNT=2\n',
+                             'NCCL_SOCKET_IFNAME==ens5 '):
+                    self.assertIn(text, result.stdout, gres)
+
     def test_notes(self):
         with tempfile.TemporaryDirectory() as home:
             result, _ = self.run_job(home, 'notes')
