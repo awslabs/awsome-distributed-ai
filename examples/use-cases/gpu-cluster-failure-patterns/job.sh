@@ -402,7 +402,7 @@ incident_job() {
                     ;;
                 rerun) torch_job "$name" device "${steps[@]}" ;;
                 resume)
-                    echo 'Incident 6 is recovered from terminal B, outside the allocation: bash lab.sh recover' >&2
+                    echo 'Incident 6 is recovered outside the allocation. Collect your records first, then type exit and run: bash lab.sh recover' >&2
                     exit 2
                     ;;
             esac
