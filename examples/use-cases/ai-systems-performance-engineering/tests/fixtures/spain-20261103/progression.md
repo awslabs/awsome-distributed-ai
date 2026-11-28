@@ -16,7 +16,7 @@ MFU: the model's FLOP per second / (16 x the dense BF16 peak, 202.8 TFLOP/s per 
 Share of your GEMM peak: the same FLOP per second / (16 x your GEMM peak, 167.9 TFLOP/s per GPU)
 
 ```text
-How much faster than baseline? Each bar adds one step (your runs, same work on the same allocation)
+How much faster than baseline? Each bar adds one step (your runs, same work on the same two nodes)
   baseline (socket, eager)  ██████████                                          1.00x
   efa (efa, eager)          ██████████░░░░░░░░░░░░░                             2.29x  (EFA +1.29x)
   sdpa (efa, sdpa)          ██████████░░░░░░░░░░░░░▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓             3.89x  (SDPA +1.60x)

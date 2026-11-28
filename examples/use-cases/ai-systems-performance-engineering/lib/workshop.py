@@ -894,7 +894,7 @@ def cumulative_chart_lines(results):
                 row['total'] = baseline['measured_seconds'] / summary['measured_seconds']
         rows.append(row)
     return charts.cumulative_chart('How much faster than baseline? Each bar adds one step '
-                                   '(your runs, same work on the same allocation)', rows)
+                                   '(your runs, same work on the same two nodes)', rows)
 
 
 def update_time_names(stage):

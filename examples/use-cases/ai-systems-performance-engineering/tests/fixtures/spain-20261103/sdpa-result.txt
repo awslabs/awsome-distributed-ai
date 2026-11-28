@@ -25,7 +25,7 @@ Peak memory of the largest rank
   sdpa (sdpa attention)  ████████████████▋                                                 8.34 GiB
                          one cell = 0.5 GiB
 
-How much faster than baseline? Each bar adds one step (your runs, same work on the same allocation)
+How much faster than baseline? Each bar adds one step (your runs, same work on the same two nodes)
   baseline (socket, eager)  ██████████                                          1.00x
   efa (efa, eager)          ██████████░░░░░░░░░░░░░                             2.29x  (EFA +1.29x)
   sdpa (efa, sdpa)          ██████████░░░░░░░░░░░░░▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓             3.89x  (SDPA +1.60x)
