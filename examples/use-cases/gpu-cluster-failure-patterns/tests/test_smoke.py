@@ -81,6 +81,16 @@ class Smoke(unittest.TestCase):
             result, calls = self.run_job(home, 'resume')
             self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_resume_in_incident_6_says_how_to_recover(self):
+        with tempfile.TemporaryDirectory() as home:
+            results = Path(home, 'aim344-results')
+            results.mkdir()
+            (results / 'current-incident').write_text('6\n')
+            result, _ = self.run_job(home, 'resume')
+            self.assertEqual(result.returncode, 2)
+            # resume runs only inside the allocation, where the records are collected before leaving it.
+            self.assertIn('Collect your records first, then type exit and run: bash lab.sh recover', result.stderr)
+
     def test_lab_collect_saves_the_kernel_log_that_the_page_greps(self):
         with tempfile.TemporaryDirectory() as home:
             lab = Path(home, 'lab')
