@@ -60,7 +60,9 @@ ERROR_PATTERNS = [
     ('storage', r'No space left on device|ENOSPC|Input/output error|Read-only file system|'
                 r'Disk quota exceeded|EXT4-fs error|Buffer I/O error'),
     ('memory', r'Out of memory|OutOfMemoryError|oom-kill|oom_reaper|Killed process|killed by signal'),
-    ('numeric', r'\bNaN\b|loss\W{0,3}(is\W{0,3})?nan\b|checksum mismatch|\b[1-9]\d* mismatch'),
+    # Replica checks report a disagreeing rank as "checksum ... differs" or "N/M checksums agree".
+    ('numeric', r'\bNaN\b|loss\W{0,3}(is\W{0,3})?nan\b|checksum mismatch|\b[1-9]\d* mismatch|'
+                r'checksum \S+ differs|differs from the other|differed on \d+ of'),
     ('python_error', r'Traceback \(most recent call last\)|\b[A-Z]\w*(Error|Exception): '),
     ('exit', r'SIGABRT|SIGSEGV|SIGBUS|exited with exit code [1-9]|exitcode\s*:\s*-?[1-9]|'
              r'ChildFailedError|srun: error'),
@@ -517,10 +519,22 @@ def write_summary(out_dir, job_info, info, findings, per_cat, ranks, names, node
     if timed:
         s += ['A time marked `~` is the time of the last timed line above it in the same file.', '',
               '| Time (UTC) | Category | Rank | Where | Line |', '|---|---|---|---|---|']
-        for f in timed[:15]:
+        # One row per distinct line, with a count, so a retry loop does not fill the table.
+        rows, repeats = [], {}
+        for f in timed:
+            key = (f['category'], f['text'])
+            if key in repeats:
+                repeats[key] += 1
+                continue
+            repeats[key] = 1
+            rows.append(f)
+            if len(rows) == 15:
+                break
+        for f in rows:
             text = f['text'].replace('|', '\\|')[:200]
+            more = repeats[(f['category'], f['text'])]
             s.append(f'| {"~" if f.get("time_approx") else ""}{f["time"]} | {f["category"]} | {f["rank"] if f["rank"] is not None else ""} | '
-                     f'{names.get(f["file"], f["file"])}:{f["line"]} | {code(text)} |')
+                     f'{names.get(f["file"], f["file"])}:{f["line"]}{f" (and {more - 1} more)" if more > 1 else ""} | {code(text)} |')
     else:
         s.append('No error line carries a time stamp, so the order across files is undecided.')
     untimed = [f for f in findings if not f.get('time') and f['category'] != 'unreadable']
@@ -535,6 +549,12 @@ def write_summary(out_dir, job_info, info, findings, per_cat, ranks, names, node
     s += ['', '## Counts by category', '']
     s += [f'- {name}: {count}' for name, count in sorted(per_cat.items(), key=lambda kv: -kv[1])] or ['- none']
     timeout_ranks, seen_ranks = ranks['timeout'], ranks['seen']
+    problems = {name for name in per_cat if name != 'exit'}
+    if not problems:
+        s += ['', '## Pattern', '',
+              '- No error and no collective timeout before the job ended' + (' (killed or cancelled)' if per_cat.get('exit') else '')
+              + ': the "progress stops and nothing prints" pattern. Read the stack of every rank and DataLoader '
+              'worker (gpu-collective-timeout), and the last progress line of each log.']
     if timeout_ranks:
         s += ['', '## Collective timeouts', '',
               f'- Ranks that printed a timeout: {timeout_ranks}']

@@ -41,6 +41,22 @@ def fingerprint(t):
     return f'{weighted:016x}{plain:08x}'
 
 
+RECORD_BYTES = 512
+
+
+def gather_records(record, world):
+    """All-gather one tuple of plain values per rank as a fixed-size uint8 tensor on the GPU."""
+    raw = repr(record).encode()[:RECORD_BYTES - 2]
+    buf = torch.zeros(RECORD_BYTES, dtype=torch.uint8, device="cuda")
+    buf[:2] = torch.tensor([len(raw) // 256, len(raw) % 256], dtype=torch.uint8)
+    buf[2:2 + len(raw)] = torch.tensor(list(raw), dtype=torch.uint8)
+    out = torch.empty(world * RECORD_BYTES, dtype=torch.uint8, device="cuda")
+    dist.all_gather_into_tensor(out, buf)
+    rows = out.view(world, RECORD_BYTES).cpu().tolist()
+    import ast
+    return [ast.literal_eval(bytes(row[2:2 + row[0] * 256 + row[1]]).decode()) for row in rows]
+
+
 def env(*names, default=None):
     for n in names:
         if n in os.environ:
@@ -86,8 +102,9 @@ def main():
     nonfinite = int((~torch.isfinite(c)).sum().item())
     mine = (rank, socket.gethostname(), local_rank, uuid, props.name, digest, nonfinite)
 
-    gathered = [None] * world
-    dist.all_gather_object(gathered, mine)
+    # all_gather_object pickles through NumPy, which many training containers lack, so the
+    # records travel as fixed-size byte tensors instead.
+    gathered = gather_records(mine, world)
 
     status = 0
     if rank == 0:

@@ -763,6 +763,38 @@ class JobEvidenceTests(unittest.TestCase):
         self.assertIn("recovery actions: {'unavailable': 1}", lines)
         self.assertIn('Compute-process query FAILED', lines)
 
+    def test_replica_disagreement_and_hang_pattern(self):
+        """Lines the lab printed on the GPU pair: Incident 4's replica check, Incident 3's silent kill."""
+        inc4 = self.tmp / 'inc4.log'
+        inc4.write_text('AIM344 replica check: step=37; rank 13 (ip-10-1-20-119, LOCAL_RANK 5, CUDA device 5, UUID '
+                        'GPU-9818e769, PCI 00000000:B6:00.0) checksum 125941227184150 differs from the other 15 ranks '
+                        '(125941222989846).\n'
+                        'AIM344 replica check: step=39; 15/16 checksums agree over the last 20 steps; rank 13 '
+                        'differed on 1 of 20 steps.\n'
+                        'AIM344 replica check: step=59; 16/16 checksums agree over the last 20 steps.\n')
+        _, data = self.collect('--logs', str(inc4))
+        # Both disagreement lines count; the 16/16 line does not. Untimed lines keep their first match.
+        self.assertEqual(data['counts'].get('numeric'), 2)
+        numeric = [f for f in data['findings'] if f['category'] == 'numeric']
+        self.assertEqual((numeric[0]['line'], numeric[0]['rank']), (1, 13))
+        self.assertEqual(data['ranks']['seen'], [13])
+        inc3 = self.tmp / 'inc3.log'
+        inc3.write_text('[2026-11-30T21:27:04.430+00:00] error: *** STEP 11.43 ON gpu-1 CANCELLED AT '
+                        '2026-11-30T21:27:04 DUE to SIGNAL Killed ***\nsrun: error: gpu-1: task 0: Killed\n')
+        summary, _ = self.collect('--logs', str(inc3))
+        self.assertIn('progress stops and nothing prints', summary)
+
+    def test_repeated_lines_collapse_in_the_table(self):
+        log = self.tmp / 'retry.log'
+        log.write_text('[E1130 21:22:59.941577 ckpt.py:1] start\n'
+                       + 'checkpoint write retry: [Errno 28] No space left on device\n' * 7
+                       + 'RuntimeError: checkpoint failed\n')
+        summary, _ = self.collect('--logs', str(log), '--year', '2026')
+        rows = [l for l in summary.splitlines() if l.startswith('| ~2026')]
+        self.assertEqual(len(rows), 2, rows)
+        self.assertIn('(and 6 more)', rows[0])
+        self.assertNotIn('progress stops', summary)
+
     def test_benign_lines_are_not_errors(self):
         log = self.tmp / 'ok.log'
         log.write_text('AIM344 replica check: step=19; 16/16 checksums agree; 0 mismatches.\n'
