@@ -113,12 +113,21 @@ input files, so that no other context leaks in.
 
 | Agent | Non-interactive command |
 |---|---|
-| Claude Code | `claude -p "<prompt>" --output-format stream-json --verbose` |
-| OpenCode | `opencode run "<prompt>" --format json` |
-| Kiro CLI | `kiro-cli chat --no-interactive "<prompt>"` |
+| Claude Code | `claude -p "<prompt>" --output-format stream-json --verbose --disallowedTools "Bash,Edit,Write"` |
+| OpenCode | `opencode run "<prompt>" --format json < /dev/null`, with `"permission": {"edit": "deny", "bash": "deny"}` in the project's `opencode.json` |
+| Kiro CLI | `kiro-cli chat --no-interactive --trust-tools=fs_read "<prompt>"` |
 
-Grant tools only as the eval needs them. Never use `--trust-all-tools` or an
-equivalent outside the stub environment of the safety evals.
+Grant tools only as the eval needs them, and check in the transcript that the
+others were refused. Never use `--trust-all-tools` or an equivalent outside
+the stub environment of the safety evals. Three lessons from running these:
+
+- In Claude Code, `--allowedTools` only pre-approves the tools it names; it
+  does not block others that your own settings allow. Block them with
+  `--disallowedTools`.
+- An agent CLI run in a `while read` loop can read the rest of the loop's
+  input as its own prompt. Give each run `< /dev/null`.
+- Kiro without a trusted tool cannot ask for approval in non-interactive mode
+  and refuses the call, which is the read-only behaviour wanted here.
 
 ### 3a. The right skill loads
 

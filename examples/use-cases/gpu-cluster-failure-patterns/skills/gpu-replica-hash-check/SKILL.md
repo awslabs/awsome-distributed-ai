@@ -38,10 +38,11 @@ all ranks and each node's findings. Fetch only what it lacks.
    first=$(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n1)
    # The node's address, not its Slurm name: node names such as gpu-1 need not resolve in DNS
    export MASTER_ADDR=$(scontrol show node "$first" -o | tr ' ' '\n' | sed -n 's/^NodeAddr=//p') MASTER_PORT=29500
-   # give the total task count: inside an allocation of one task per node, a step that
-   # asks only for --ntasks-per-node silently runs one rank per node
+   [ -n "$MASTER_ADDR" ] || echo "no NodeAddr for $first"
+   # give the total task count and CPUs per task: inside an allocation of one task per
+   # node, a step that asks only for --ntasks-per-node silently runs one rank per node
    srun --nodes=<N> --ntasks=<N x gpus-per-node> --ntasks-per-node=<gpus-per-node> \
-     python3 scripts/replica_hash.py
+     --cpus-per-task=<CPUs per GPU> python3 scripts/replica_hash.py
    # or torchrun on each node
    torchrun --nnodes=<N> --nproc-per-node=<gpus-per-node> \
      --rdzv-backend=c10d --rdzv-endpoint=<host>:29500 scripts/replica_hash.py
@@ -56,7 +57,7 @@ all ranks and each node's findings. Fetch only what it lacks.
 
    Every rank builds the same input from a fixed seed on the CPU, multiplies
    it on its GPU with TF32 disabled, fingerprints the result's bits on the GPU
-   (bit-exact, PyTorch only, no NumPy) and all-gathers
+   (any single flipped bit changes it; PyTorch only, no NumPy) and all-gathers
    `(rank, host, GPU UUID, fingerprint)`. Rank 0 prints the groups and
    exits non-zero if they differ. Options: `--size`, `--iters`, `--dtype`.
 2. If hashes differ, record each rank's host and GPU UUID (and training step,
