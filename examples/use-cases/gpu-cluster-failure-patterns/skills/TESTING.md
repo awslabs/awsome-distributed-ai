@@ -43,10 +43,13 @@ ignores `*.log`:
   PCI address with no visible GPU only when the GPU inventory succeeded; a
   failed inventory leaves the mapping undecided and reads "Not yet" rather
   than `None`. On a driver that rejects `gpu_recovery_action` it keeps the
-  mapping. An unreadable kernel log is undecided rather than clean. When the
-  node booted after `--since`, it also reads the previous boot
-  (`journalctl -k -b -1`), and reports Xid history as undecided if that boot
-  is not in the journal. A stub `sudo` that records its arguments proves that
+  mapping. An unreadable kernel log is undecided rather than clean. With
+  `--since` it reads kernel messages of every boot since then
+  (`journalctl _TRANSPORT=kernel`, never `-k`, which is the current boot
+  only), and when the node booted after `--since` it checks that the journal
+  holds entries from before that boot, or reports Xid history as undecided. A
+  journal it may not read (no entries plus the permission hint) counts as
+  unreadable, not empty. A stub `sudo` that records its arguments proves that
   the script calls nothing but the read commands.
 - **`record_baseline.py`.** From a synthetic NCCL log and an
   `all_reduce_perf` output with every size from 8 B to 2 GiB: `record` reads
@@ -66,8 +69,9 @@ ignores `*.log`:
   apart. A `--since` without a zone is read in the node's local time (tested
   in `Asia/Tokyo`), one with a zone keeps it, and a reboot check that cannot
   run (no `--since`, an unreadable one, an unknown boot time) reports
-  undecided; after a reboot, node mode reads the previous boot or reports it
-  undecided. In Slurm mode with stub `sacct`, `scontrol` and `ssh`, it finds
+  undecided; after a reboot, node mode reads every boot since `--since` and
+  says whether the journal covers the time before the reboot. Errors that
+  share a time keep the order of the file. In Slurm mode with stub `sacct`, `scontrol` and `ssh`, it finds
   the job's log, runs its node mode on both nodes, reports the Xid, the
   recovery action and a full checkpoint file system, and calls nothing but
   read commands (`scontrol show`, `nvidia-smi` queries, `journalctl`, `df`).
@@ -75,7 +79,8 @@ ignores `*.log`:
   directory: it installs all six skills for each agent at each scope and into
   any directory, skips an existing skill without `--force`, creates symlinks
   with `--link`, uninstalls only its own copies and symlinks unless
-  `--force`, and rejects an option given without its value.
+  `--force`, rejects an option given without its value, and refuses a
+  destination that is this folder itself.
 - **Discovery.** If `opencode` is on `PATH`, `opencode debug skill` in a
   temporary project lists all six skills. Skipped otherwise.
 

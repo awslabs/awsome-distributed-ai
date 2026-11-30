@@ -7,17 +7,18 @@ Usage:
   collect_gpu_evidence.py [--out DIR] [--sudo] [--since "2026-11-05 13:00"]
 
 Saves into DIR:
-  kernel-xid.log      NVRM: Xid lines from the kernel log (journalctl -k --utc, else dmesg -T),
-                      including the previous boot if the node booted after --since
+  kernel-xid.log      NVRM: Xid lines from the kernel log: with --since, of every boot since then
+                      (journalctl _TRANSPORT=kernel); without it, of the current boot (-k or dmesg -T)
   gpus.csv            index, uuid, pci.bus_id, gpu_recovery_action
   compute-apps.csv    processes still using each GPU
   nvidia-smi-q.txt    full `nvidia-smi -q`
   summary.txt         each Xid line mapped to the GPU at its PCI address
 
 --sudo runs the kernel-log readers through `sudo -n` (no password prompt). Give --since the
-job's start time; without a zone it is read in this node's local time, as Slurm prints it. Both journalctl -k and dmesg read only the current boot, so
-when the node booted after --since, the script also reads the previous boot from the journal
-and reports Xid history as undecided if that boot is not there.
+job's start time; without a zone it is read in this node's local time, as Slurm prints it. journalctl -k and dmesg read only the current boot, so with
+--since the script reads kernel messages of every boot since then, and when the node booted
+after --since but the journal holds nothing from before that boot, reports Xid history as
+undecided.
 The script never resets, drains or reboots anything.
 """
 import argparse
@@ -40,19 +41,42 @@ def run(cmd):
         return 127, "", str(e)
 
 
-def kernel_log(use_sudo, since, previous_boot=False):
-    prefix = ["sudo", "-n"] if use_sudo else []
-    journal = prefix + ["journalctl", "-k", "--utc", "--no-pager", "-o", "short-iso-precise"]
-    if previous_boot:
-        journal += ["-b", "-1"]
-    if since:
-        journal += ["--since", journal_since(since)]
-    # dmesg holds only the running kernel's buffer, so it cannot stand in for the previous boot.
-    for cmd in ([journal] if previous_boot else [journal, prefix + ["dmesg", "-T"]]):
+def journal_entries(out):
+    """Lines of journalctl output, without its "-- No entries --" style markers."""
+    return [l for l in out.splitlines() if l.strip() and not l.startswith("-- ")]
+
+
+def journal_denied(err):
+    # Without permission journalctl prints no entries and exits 0; only this hint tells it apart.
+    return "insufficient permissions" in err or "No journal files" in err
+
+
+def read_kernel(prefix, since):
+    """Kernel lines since --since across all boots in the journal, or of the current boot without
+    --since. Returns (source, lines, all_boots); source is None if no reader worked."""
+    base = prefix + ["journalctl", "--utc", "--no-pager", "-o", "short-iso-precise"]
+    readers = []
+    if parse_since(since):
+        # journalctl -k implies -b (current boot only); matching the transport covers every boot
+        # since the job start, however many reboots came after it.
+        readers.append((base + ["_TRANSPORT=kernel", "--since", journal_since(since)], True))
+    else:
+        readers.append((base + ["-k"] + (["--since", since] if since else []), False))
+    readers.append((prefix + ["dmesg", "-T"], False))  # the running kernel's buffer only
+    for cmd, all_boots in readers:
         rc, out, err = run(cmd)
-        if rc == 0 and out.strip():
-            return " ".join(cmd), out
-    return None, ""
+        if rc == 0 and not journal_denied(err) and (cmd[len(prefix)] == "journalctl" or out.strip()):
+            return " ".join(cmd), journal_entries(out), all_boots
+    return None, [], False
+
+
+def journal_covers(prefix, since, boot):
+    """True if the journal holds any entry between --since and the boot, so a reboot in that window
+    did not take the earlier kernel lines with it."""
+    cmd = prefix + ["journalctl", "--utc", "--no-pager", "-o", "short-iso-precise", "-n", "1",
+                    "--since", journal_since(since), "--until", f"{boot:%Y-%m-%d %H:%M:%S} UTC"]
+    rc, out, err = run(cmd)
+    return rc == 0 and not journal_denied(err) and bool(journal_entries(out))
 
 
 def boot_time():
@@ -119,25 +143,23 @@ def main():
 
     boot = boot_time()
     rebooted, check_note = reboot_check(boot, args.since)
-    summary.append(f"booted: {boot.isoformat() if boot else 'unknown'}")
-    source, klog = kernel_log(args.sudo, args.since)
-    xid_lines = [line for line in klog.splitlines() if "NVRM: Xid" in line]
+    prefix = ["sudo", "-n"] if args.sudo else []
+    source, lines, all_boots = read_kernel(prefix, args.since)
+    xid_lines = [line for line in lines if "NVRM: Xid" in line]
     if source is None:
         summary.append("kernel log: UNREADABLE (try --sudo); Xid history is undecided, not clean")
     else:
-        summary.append(f"kernel log, current boot: {source}; {len(xid_lines)} Xid line(s)")
+        scope = f"all boots since {journal_since(args.since)}" if all_boots else "current boot only"
+        summary.append(f"kernel log ({scope}): {source}; {len(xid_lines)} Xid line(s)")
     if check_note:
         summary.append(f"reboot check: {check_note}")
     if rebooted:
-        summary.append(f"REBOOTED after --since ({journal_since(args.since)}): the current boot cannot show the fault")
-        prev_source, prev_log = kernel_log(args.sudo, args.since, previous_boot=True)
-        if prev_source is None:
-            summary.append("kernel log, previous boot: not in the journal; Xid history before the reboot "
-                           "is undecided, not clean")
+        if source and all_boots and journal_covers(prefix, args.since, boot):
+            summary.append(f"REBOOTED after --since ({journal_since(args.since)}); the journal covers the time "
+                           "before the reboot, so its Xid lines are included above")
         else:
-            prev_xids = [line for line in prev_log.splitlines() if "NVRM: Xid" in line]
-            summary.append(f"kernel log, previous boot: {prev_source}; {len(prev_xids)} Xid line(s)")
-            xid_lines = prev_xids + xid_lines
+            summary.append(f"REBOOTED after --since ({journal_since(args.since)}), and the journal holds nothing "
+                           "from before the reboot: Xid history before it is undecided, not clean")
     (args.out / "kernel-xid.log").write_text("\n".join(xid_lines) + ("\n" if xid_lines else ""))
 
     rc, gpus, err = run(["nvidia-smi", "--query-gpu=index,uuid,pci.bus_id,gpu_recovery_action",

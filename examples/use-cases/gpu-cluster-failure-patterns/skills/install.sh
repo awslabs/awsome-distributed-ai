@@ -68,6 +68,14 @@ ours() {
   fi
 }
 
+# A destination that is this folder would make every skill "ours" and delete the source.
+for dest in "${DESTS[@]}"; do
+  if [[ -d $dest && "$(cd "$dest" && pwd -P)" == "$(cd "$SRC" && pwd -P)" ]]; then
+    echo "refusing to use this skills folder itself as a destination: $dest" >&2
+    exit 2
+  fi
+done
+
 for dest in "${DESTS[@]}"; do
   if [[ $UNINSTALL -eq 1 ]]; then
     for skill in "$SRC"/gpu-*/; do

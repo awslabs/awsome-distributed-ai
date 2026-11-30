@@ -260,50 +260,64 @@ class GpuEvidenceTests(unittest.TestCase):
         self.assertIn('gpu_recovery_action: unavailable', out)
         self.assertIn('Xid 43 -> gpu 0 GPU-A', out)
 
-    def test_reboot_after_since_reads_previous_boot(self):
-        module = load(EVIDENCE, 'collect_gpu_evidence_mod')
-        calls = []
+    def run_main(self, module, out_dir, *args):
+        argv = sys.argv
+        sys.argv = ['collect', '--out', str(out_dir), *args]
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                module.main()
+        finally:
+            sys.argv = argv
+        return (out_dir / 'summary.txt').read_text()
 
+    def fake_journal(self, kernel_out, covers=True, denied=False, calls=None):
+        """A run() stand-in: kernel lines for the transport query, one entry (or none) for the
+        coverage query, and the GPU inventory."""
         def fake_run(cmd):
-            calls.append(cmd)
-            if '-b' in cmd:
-                return 0, XID_LINE + '\n', ''
+            if calls is not None:
+                calls.append(cmd)
             if cmd[0] == 'journalctl':
-                return 0, '2026-11-05T14:30:00+00:00 node-A kernel: Linux version 6.8\n', ''
+                if denied:
+                    return 0, '-- No entries --\n', 'Hint: No journal files were opened due to insufficient permissions.'
+                if '--until' in cmd:
+                    return 0, ('2026-11-05T13:50:00+00:00 node-A systemd[1]: Started x\n' if covers
+                               else '-- No entries --\n'), ''
+                return 0, kernel_out, ''
             if '--query-gpu=index,uuid,pci.bus_id,gpu_recovery_action' in cmd:
                 return 0, self.GPUS_CSV, ''
             return 0, '', ''
-        module.run = fake_run
-        module.boot_time = lambda: dt.datetime(2026, 11, 5, 14, 30, tzinfo=dt.timezone.utc)
-        out_dir = self.tmp / 'ev-reboot'
-        argv = sys.argv
-        sys.argv = ['collect', '--out', str(out_dir), '--since', '2026-11-05 13:40:00 UTC']
-        try:
-            with contextlib.redirect_stdout(io.StringIO()):
-                module.main()
-        finally:
-            sys.argv = argv
-        summary = (out_dir / 'summary.txt').read_text()
-        self.assertIn('REBOOTED after --since', summary)
-        self.assertIn('kernel log, current boot', summary)
-        self.assertIn('previous boot', summary)
-        self.assertIn('Xid 43 -> gpu 0 GPU-A', summary)
-        self.assertTrue(any(c[-4:] == ['-b', '-1', '--since', '2026-11-05 13:40:00 UTC'] for c in calls), calls)
+        return fake_run
 
-    def test_reboot_without_previous_boot_is_undecided(self):
+    def test_reboot_after_since_reads_every_boot(self):
+        """Two reboots after the fault: the Xid is two boots back, which -b -1 would miss."""
+        module = load(EVIDENCE, 'collect_gpu_evidence_mod')
+        calls = []
+        module.run = self.fake_journal(XID_LINE + '\n2026-11-05T15:10:00+00:00 node-A kernel: Linux version 6.8\n',
+                                       calls=calls)
+        module.boot_time = lambda: dt.datetime(2026, 11, 5, 15, 10, tzinfo=dt.timezone.utc)
+        summary = self.run_main(module, self.tmp / 'ev-reboot', '--since', '2026-11-05 13:40:00 UTC')
+        self.assertIn('kernel log (all boots since 2026-11-05 13:40:00 UTC)', summary)
+        self.assertIn('REBOOTED after --since', summary)
+        self.assertIn('the journal covers the time before the reboot', summary)
+        self.assertIn('Xid 43 -> gpu 0 GPU-A', summary)
+        journal_calls = [c for c in calls if c[0] == 'journalctl']
+        self.assertIn('_TRANSPORT=kernel', journal_calls[0])
+        self.assertFalse(any('-b' in c or '-k' in c for c in journal_calls), journal_calls)
+
+    def test_reboot_without_earlier_journal_is_undecided(self):
         module = load(EVIDENCE, 'collect_gpu_evidence_mod2')
-        module.run = lambda cmd: (1, '', 'no previous boot') if '-b' in cmd else (
-            (0, self.GPUS_CSV, '') if any('--query-gpu' in c for c in cmd) else (0, 'kernel: boot\n', ''))
+        module.run = self.fake_journal('2026-11-05T14:30:00+00:00 node-A kernel: Linux version 6.8\n', covers=False)
         module.boot_time = lambda: dt.datetime(2026, 11, 5, 14, 30, tzinfo=dt.timezone.utc)
-        out_dir = self.tmp / 'ev-reboot2'
-        argv = sys.argv
-        sys.argv = ['collect', '--out', str(out_dir), '--since', '2026-11-05 13:40:00 UTC']
-        try:
-            with contextlib.redirect_stdout(io.StringIO()):
-                module.main()
-        finally:
-            sys.argv = argv
-        self.assertIn('previous boot: not in the journal', (out_dir / 'summary.txt').read_text())
+        summary = self.run_main(module, self.tmp / 'ev-reboot2', '--since', '2026-11-05 13:40:00 UTC')
+        self.assertIn('journal holds nothing from before the reboot', summary)
+        self.assertIn('undecided, not clean', summary)
+
+    def test_journal_without_permission_is_unreadable(self):
+        module = load(EVIDENCE, 'collect_gpu_evidence_mod3')
+        module.run = self.fake_journal('', denied=True)
+        module.boot_time = lambda: None
+        summary = self.run_main(module, self.tmp / 'ev-denied', '--since', '2026-11-05 13:40:00 UTC')
+        self.assertIn('kernel log: UNREADABLE', summary)
 
     def test_only_read_commands_run(self):
         self.run_script('--sudo')
@@ -493,14 +507,38 @@ class JobEvidenceTests(unittest.TestCase):
     def test_node_mode_reports_a_reboot_after_the_job_started(self):
         module = load(JOB_EVIDENCE, 'collect_job_evidence_mod')
         module.boot_time = lambda: dt.datetime(2026, 11, 5, 14, 30, tzinfo=dt.timezone.utc)
-        module.run = lambda cmd, timeout=120, stdin=None: (
-            (1, '', 'Data from the specified boot (-1) is not available') if '-b' in cmd else (0, '', ''))
-        state = module.node_state('2026-11-05 13:40:00 UTC', use_sudo=False)
-        self.assertTrue(state['rebooted_after_since'])
-        self.assertIn('undecided', state['kernel_previous_boot']['error'])
-        lines = '\n'.join(module.node_summary('gpu-1', state))
-        self.assertIn('Rebooted after the job started', lines)
-        self.assertIn('previous boot: previous boot not readable', lines)
+        for covers, expected in ((True, 'covers the time before the reboot'),
+                                 (False, 'holds nothing from before the reboot')):
+            calls = []
+
+            def fake_run(cmd, timeout=120, stdin=None, covers=covers):
+                calls.append(cmd)
+                if cmd[0] == 'journalctl' and '--until' in cmd:
+                    return 0, ('2026-11-05T13:50:00+00:00 h systemd[1]: x\n' if covers else '-- No entries --\n'), ''
+                if cmd[0] == 'journalctl':
+                    return 0, XID_LINE + '\n', ''
+                return 0, '', ''
+            module.run = fake_run
+            state = module.node_state('2026-11-05 13:40:00 UTC', use_sudo=False)
+            self.assertTrue(state['rebooted_after_since'])
+            self.assertEqual(state['before_reboot_covered'], covers)
+            lines = '\n'.join(module.node_summary('gpu-1', state))
+            self.assertIn('Rebooted after the job started', lines)
+            self.assertIn('all boots since 2026-11-05 13:40:00 UTC', lines)
+            self.assertIn('1 Xid', lines)
+            self.assertIn(expected, lines)
+            self.assertFalse(any('-b' in c or '-k' in c for c in calls if c[0] == 'journalctl'), calls)
+
+    def test_errors_sharing_a_time_keep_file_order(self):
+        """A traceback's untimed lines share the time of the line above them; keep them in order."""
+        for extra in (5, 205):
+            log = self.tmp / f'burst{extra}.log'
+            log.write_text('[E1105 13:44:57.000000 x.cpp:1] NCCL WARN first failure\n'
+                           + ''.join(f'RuntimeError: follow-up {i}\n' for i in range(extra)))
+            summary, data = self.collect('--logs', str(log), '--year', '2026')
+            first_row = next(l for l in summary.splitlines() if l.startswith('| 2026') or l.startswith('| ~2026'))
+            self.assertIn(f'burst{extra}.log:1 ', first_row)
+            self.assertEqual([f['line'] for f in data['findings']][:3], [1, 2, 3])
 
     def test_since_without_zone_is_local_time(self):
         module = load(JOB_EVIDENCE, 'collect_job_evidence_tz')
@@ -615,6 +653,14 @@ class InstallTests(unittest.TestCase):
                                  env=self.env)
             self.assertEqual(out.returncode, 2, args)
             self.assertIn(f'{args[0]} needs a value', out.stderr)
+
+    def test_this_folder_is_never_a_destination(self):
+        for args in (['--dest', str(SKILLS), '--uninstall'], ['--dest', str(SKILLS), '--force']):
+            out = subprocess.run(['bash', str(SKILLS / 'install.sh'), *args], capture_output=True, text=True,
+                                 env=self.env)
+            self.assertEqual(out.returncode, 2, args)
+            self.assertIn('refusing', out.stderr)
+        self.assertEqual({p.name for p in SKILL_DIRS if (p / 'SKILL.md').is_file()}, EXPECTED)
 
     def test_dest_installs_for_any_agent(self):
         dest = self.tmp / 'some-agent/skills'

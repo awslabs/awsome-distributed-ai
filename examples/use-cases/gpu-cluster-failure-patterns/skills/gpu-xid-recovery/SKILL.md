@@ -29,8 +29,16 @@ all ranks and each node's findings. Fetch only what it lacks.
 1. **Before any restart**, save the evidence. On the node of the failed rank:
 
    ```bash
-   python3 scripts/collect_gpu_evidence.py --out gpu-evidence-$(hostname)
+   python3 scripts/collect_gpu_evidence.py --out gpu-evidence-$(hostname) --since "<job start time>"
    ```
+
+   Take the job start from `sacct -j <job> --format=Start` or the first line
+   of the job log; a time without a zone is read in the node's local time,
+   as Slurm prints it. With `--since`, the script reads kernel messages of
+   every boot since the job started, so a node that was rebooted, once or
+   more, still shows its Xid lines; if the journal holds nothing from before
+   the reboot, it says the history is undecided. Without `--since` it reads
+   only the current boot.
 
    It is read-only. It saves the `NVRM: Xid` lines of the kernel log,
    `nvidia-smi --query-gpu=index,uuid,pci.bus_id,gpu_recovery_action --format=csv`,
@@ -57,7 +65,7 @@ all ranks and each node's findings. Fetch only what it lacks.
 | GPU reset | Field reads `Reset` | End every process on the GPUs to reset |
 | Reboot | Field reads `Reboot` | An OS reboot is enough |
 | Drain, then reset | Field reads `Drain and Reset` | Schedule no new work on the GPU. Jobs it does not affect may finish or reach a checkpoint; then reset the GPU |
-| Drain peer-to-peer | Field reads `Drain P2P` | Schedule no new work and end the processes that use peer-to-peer traffic, then read the field again. If it still reads `Drain P2P`, reset the GPU |
+| Drain peer-to-peer | Field reads `Drain P2P` | Schedule no new work, end the processes that use peer-to-peer traffic and turn off UVM persistence mode, then read the field again. If it still reads `Drain P2P`, reset the GPU |
 | Bus reset | Field reads `Bus Reset` | End every process on the GPU, then reset it with a bus reset |
 | System reboot | Field reads `System Reboot` | Reboot the system to restore the platform to a consistent state |
 | Other value | Any other value, such as `Recover IMEX Domain` | Keep the job stopped and ask the cluster's operator |
