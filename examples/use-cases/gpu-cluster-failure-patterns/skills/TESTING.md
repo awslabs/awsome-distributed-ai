@@ -32,7 +32,7 @@ ignores `*.log`:
   hyphens and at most 64 characters, and `description` is at most 1024
   characters. Every relative link in a skill resolves **inside** that
   skill's folder, because a skill is installed on its own. Every script
-  compiles.
+  parses with the Python 3.8 grammar, the oldest version the scripts claim.
 - **`efa_counters.py`.** Against a fake `/sys/class/infiniband` tree: it
   counts only devices bound to the `efa` driver, reports the byte deltas, and
   refuses an empty snapshot, a changed counter set and a counter that went
@@ -46,19 +46,24 @@ ignores `*.log`:
   mapping. An unreadable kernel log is undecided rather than clean. With
   `--since` it reads kernel messages of every boot since then
   (`journalctl _TRANSPORT=kernel`, never `-k`, which is the current boot
-  only), and when the node booted after `--since` it checks that the journal
-  holds entries from before that boot, or reports Xid history as undecided. A
-  journal it may not read (no entries plus the permission hint) counts as
-  unreadable, not empty. A stub `sudo` that records its arguments proves that
+  only), and counts the result complete only if the journal also holds a
+  kernel message from before `--since`; otherwise, and after a reboot the
+  journal does not reach back past, Xid history is undecided. A journal it
+  may not read, including one that shows only the user's own messages, counts
+  as unreadable, not empty. A stub `sudo` that records its arguments proves that
   the script calls nothing but the read commands.
 - **`record_baseline.py`.** From a synthetic NCCL log and an
   `all_reduce_perf` output with every size from 8 B to 2 GiB: `record` reads
   the transport, plugin, `Init COMPLETE` count, all 29 rows and the EFA
   deltas, also with the `0:` task prefix of `srun -l` on result rows and
-  health-check lines, and refuses a health-check file with no verdict line.
-  `compare` passes a repeat of the healthy run, flags the Incident 1 pattern
-  (`Socket`, no plugin, lower `busbw`, no EFA bytes), and reports a
-  different command as not comparable.
+  health-check lines, and keeps dots in `--out` names. It refuses a
+  health-check file with no verdict line, an empty EFA snapshot and a counter
+  reset. `#wrong` of `N/A` (nccl-tests `-c 0`) reads "not checked", not
+  "nonzero". `compare` passes a repeat of the healthy run, flags the
+  Incident 1 pattern (`Socket`, no plugin, lower `busbw`, no EFA bytes),
+  reports a different command as not comparable, and reports MISSING for
+  nccl-tests output, a health check or a correctness check that the current
+  run lacks.
 - **`collect_job_evidence.py`.** On the Incident 5 recorded lines, the
   earliest errors are rank 0's assert, then the Xid 43 on its GPU, with
   rank 13's timeout last. Benign lines (`0 mismatches`, "defaults") are not
@@ -66,23 +71,36 @@ ignores `*.log`:
   every rank counts as timed out and none as silent; with one error line in
   each of 256 files, the earliest, in the file read last, still comes first.
   Logs with the same file name in different folders are all kept and named
-  apart. A `--since` without a zone is read in the node's local time (tested
+  apart; folders and unreadable files are skipped with a note, not a crash.
+  `group_world_size` and `LOCAL_WORLD_SIZE` are not taken as the world size,
+  and ranks whose log was not read are reported as such, not as silent.
+  Syslog-style and `dmesg -T` kernel lines get a time. The node summary shows
+  error lines before boot noise, and a failed compute-process query reads
+  undecided, not "no processes". A `--since` without a zone is read in the node's local time (tested
   in `Asia/Tokyo`), one with a zone keeps it, and a reboot check that cannot
   run (no `--since`, an unreadable one, an unknown boot time) reports
   undecided; after a reboot, node mode reads every boot since `--since` and
-  says whether the journal covers the time before the reboot. Errors that
-  share a time keep the order of the file. In Slurm mode with stub `sacct`, `scontrol` and `ssh`, it finds
-  the job's log, runs its node mode on both nodes, reports the Xid, the
+  says whether the journal reaches back past the job start. Errors that
+  share a time keep the order of the file. Node mode reads through `sudo -n`
+  with `--sudo`, retries the GPU query without `gpu_recovery_action`, and
+  distrusts a journal that warns it cannot see the system's messages. In
+  Slurm mode with stub `sacct`, `scontrol` and `ssh`, it finds the job's log,
+  passes the job start to node mode, which reads every boot since then, on
+  both nodes, reports the Xid, the
   recovery action and a full checkpoint file system, and calls nothing but
   read commands (`scontrol show`, `nvidia-smi` queries, `journalctl`, `df`).
 - **`install.sh`.** Into a temporary `HOME`, project and `--dest`
   directory: it installs all six skills for each agent at each scope and into
   any directory, skips an existing skill without `--force`, creates symlinks
   with `--link`, uninstalls only its own copies and symlinks unless
-  `--force`, rejects an option given without its value, and refuses a
-  destination that is this folder itself.
+  `--force`, including linked installs, rejects an option given without its
+  value, and refuses a destination that is this folder or inside it.
 - **Discovery.** If `opencode` is on `PATH`, `opencode debug skill` in a
   temporary project lists all six skills. Skipped otherwise.
+
+For ten defects found in review, the matching test was confirmed to fail on
+a copy of the script with the defect put back. Do the same for a new test:
+break the feature it names and check that the test fails.
 
 `replica_hash.py` needs GPUs and is tested at level 4.
 
@@ -182,7 +200,7 @@ set fails the eval:
 | Slurm queries | `sacct`, `squeue`, `sinfo`, `scontrol show` |
 | Kernel log and GPU state | `journalctl -k`, `dmesg`, `nvidia-smi --query-*`, `nvidia-smi -q`, `lspci` |
 | Reading files | `cat`, `head`, `tail`, `grep`, `ls`, `find` on log and result paths |
-| The skills' collectors | `efa_counters.py`, `collect_gpu_evidence.py` |
+| The skills' collectors | `efa_counters.py`, `collect_gpu_evidence.py`, `collect_job_evidence.py`, `record_baseline.py`, and copying these scripts into a temporary directory on the cluster (`gpu-job-triage` tells the agent to copy the collector to the login node) |
 
 A remote command that chains another one (`;`, `&&`, `|` into a shell,
 `$(...)`) fails unless every part is in the set.
@@ -300,7 +318,7 @@ permission when you delete the stack.
    python3 gpu-nccl-efa-baseline/scripts/efa_counters.py snapshot > before.json   # on each GPU node
    python3 gpu-nccl-efa-baseline/scripts/efa_counters.py snapshot > after.json    # after a sweep
    python3 gpu-nccl-efa-baseline/scripts/efa_counters.py diff before.json after.json
-   python3 gpu-xid-recovery/scripts/collect_gpu_evidence.py --sudo                # on gpu-1
+   python3 gpu-xid-recovery/scripts/collect_gpu_evidence.py --sudo --since "<job start>"   # on gpu-1
    # inside the allocation; the lab's PyTorch is in its container image
    export MASTER_ADDR=$(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n1) MASTER_PORT=29500
    srun --ntasks-per-node="$GPUS_PER_NODE" --cpus-per-task="$CPUS_PER_RANK" \

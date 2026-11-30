@@ -72,8 +72,19 @@ def parse_nccl_tests(text):
         'rows': rows,
         'avg_busbw': float(avg.group(1)) if avg else None,
         'header': header.group(0).strip() if header else None,
-        'all_correct': bool(rows) and all(r['oop_wrong'] == '0' and r['ip_wrong'] == '0' for r in rows),
+        # nccl-tests run with -c 0 prints N/A in #wrong: correctness was not checked, which is not a failure.
+        'all_correct': correctness(rows),
     }
+
+
+def correctness(rows):
+    """True if every #wrong is 0, False if any is nonzero, None if any was not checked (N/A)."""
+    wrong = [w for r in rows for w in (r['oop_wrong'], r['ip_wrong'])]
+    if not wrong or any(w.isdigit() and w != '0' for w in wrong):
+        return False
+    if any(not w.isdigit() for w in wrong):
+        return None
+    return True
 
 
 def efa_delta(pair):
@@ -82,6 +93,8 @@ def efa_delta(pair):
     after = json.loads(Path(after_path).read_text())
     if before.get('host') != after.get('host'):
         raise SystemExit(f'{pair}: snapshots come from different hosts')
+    if not before['counters'] or not after['counters']:
+        raise SystemExit(f'{pair}: a snapshot holds no EFA byte counters; is EFA present on {after.get("host")}?')
     if before['counters'].keys() != after['counters'].keys():
         raise SystemExit(f'{pair}: the EFA devices changed between snapshots; repeat the measurement')
     elapsed = after['time_unix'] - before['time_unix']
@@ -124,9 +137,11 @@ def record(args):
         if not data['healthcheck']['lines']:
             raise SystemExit(f'{args.healthcheck}: no [PASS], [WARN], [FAIL] or [SKIP] line found')
     out = Path(args.out)
-    out.with_suffix('.json').write_text(json.dumps(data, indent=2) + '\n')
-    out.with_suffix('.md').write_text(render_md(data))
-    print(f'wrote {out.with_suffix(".json")} and {out.with_suffix(".md")}')
+    # Append the suffix: with_suffix would turn baseline-p5.48xlarge into baseline-p5.json.
+    json_path, md_path = Path(f'{out}.json'), Path(f'{out}.md')
+    json_path.write_text(json.dumps(data, indent=2) + '\n')
+    md_path.write_text(render_md(data))
+    print(f'wrote {json_path} and {md_path}')
     return 0
 
 
@@ -149,7 +164,9 @@ def render_md(d):
         s.append(f'| Largest size | {big["size_bytes"]} B: busbw {big["oop_busbw"]} GB/s out of place, '
                  f'{big["ip_busbw"]} GB/s in place |')
         s.append(f'| Avg bus bandwidth | {t["avg_busbw"]} |')
-        s.append(f'| Wrong elements | {"0 at every size" if t["all_correct"] else "NONZERO at some size"} |')
+        verdict = {True: '0 at every size', False: 'NONZERO at some size',
+                   None: 'not checked (nccl-tests run with -c 0)'}[t['all_correct']]
+        s.append(f'| Wrong elements | {verdict} |')
     for host, e in d.get('efa', {}).items():
         moved = sum(1 for v in e['devices'].values() if v['bytes'] > 0)
         s.append(f'| EFA devices that moved bytes, {host} | {moved} of {len(e["devices"])} |')
@@ -201,8 +218,12 @@ def compare(args):
             status = 'CHANGED' if drop > args.tolerance_pct else 'SAME'
             add(status, 'busbw', f'largest drop {drop:.1f}% at {size} B ({was} -> {now} GB/s out of place; '
                                  f'tolerance {args.tolerance_pct}%)')
-        add('SAME' if cur['nccl_tests']['all_correct'] else 'CHANGED', 'wrong elements',
-            '0 at every size' if cur['nccl_tests']['all_correct'] else 'nonzero #wrong in the current run')
+        checked = cur['nccl_tests']['all_correct']
+        if checked is None:
+            add('MISSING', 'wrong elements', 'not checked in the current run (nccl-tests -c 0)')
+        else:
+            add('SAME' if checked else 'CHANGED', 'wrong elements',
+                '0 at every size' if checked else 'nonzero #wrong in the current run')
     elif 'nccl_tests' in base:
         add('MISSING', 'nccl-tests', 'the current run has no nccl-tests output')
     if 'efa' in base:
@@ -215,6 +236,8 @@ def compare(args):
             cmoved = {d for d, v in c['devices'].items() if v['bytes'] > 0}
             add('SAME' if bmoved == cmoved else 'CHANGED', f'EFA devices moving bytes, {host}',
                 f'{sorted(bmoved)} -> {sorted(cmoved)}')
+    if 'healthcheck' in base and 'healthcheck' not in cur:
+        add('MISSING', 'health check', 'the current run has no health-check output')
     if 'healthcheck' in base and 'healthcheck' in cur:
         b, c = base['healthcheck'], cur['healthcheck']
         same = (b['fail'], b['warn']) == (c['fail'], c['warn'])

@@ -68,10 +68,23 @@ ours() {
   fi
 }
 
-# A destination that is this folder would make every skill "ours" and delete the source.
+# Physical path of $1, which need not exist yet: resolve its nearest existing ancestor.
+physical() {
+  local path=$1 rest=''
+  [[ $path == /* ]] || path="$PWD/$path"
+  while [[ ! -d $path ]]; do
+    rest="/$(basename "$path")$rest"
+    path=$(dirname "$path")
+  done
+  echo "$(cd "$path" && pwd -P)$rest"
+}
+
+# A destination that is this folder, or inside it, would delete or nest the source skills.
+SRC_PHYS=$(cd "$SRC" && pwd -P)
 for dest in "${DESTS[@]}"; do
-  if [[ -d $dest && "$(cd "$dest" && pwd -P)" == "$(cd "$SRC" && pwd -P)" ]]; then
-    echo "refusing to use this skills folder itself as a destination: $dest" >&2
+  dest_phys=$(physical "$dest")
+  if [[ $dest_phys == "$SRC_PHYS" || $dest_phys == "$SRC_PHYS"/* ]]; then
+    echo "refusing to use this skills folder, or a folder inside it, as a destination: $dest" >&2
     exit 2
   fi
 done

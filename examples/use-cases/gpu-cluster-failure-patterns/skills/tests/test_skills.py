@@ -113,13 +113,15 @@ class StaticTests(unittest.TestCase):
                     with self.subTest(file=str(md.relative_to(SKILLS)), link=target):
                         resolved = (md.parent / target).resolve()
                         self.assertTrue(resolved.exists())
-                        self.assertTrue(resolved.is_relative_to(skill.resolve()),
-                                        'a skill is installed alone, so links must stay inside it')
+                        inside = os.path.commonpath([str(resolved), str(skill.resolve())]) == str(skill.resolve())
+                        self.assertTrue(inside, 'a skill is installed alone, so links must stay inside it')
 
     def test_scripts_compile(self):
         for script in SKILLS.glob('gpu-*/scripts/*.py'):
             with self.subTest(script=script.name):
-                compile(script.read_text(), str(script), "exec")
+                # The scripts claim Python 3.8; parse with that grammar whatever Python runs the tests.
+                import ast
+                ast.parse(script.read_text(), str(script), feature_version=(3, 8))
         subprocess.run(['bash', '-n', str(SKILLS / 'install.sh')], check=True)
 
 
@@ -298,7 +300,8 @@ class GpuEvidenceTests(unittest.TestCase):
         summary = self.run_main(module, self.tmp / 'ev-reboot', '--since', '2026-11-05 13:40:00 UTC')
         self.assertIn('kernel log (all boots since 2026-11-05 13:40:00 UTC)', summary)
         self.assertIn('REBOOTED after --since', summary)
-        self.assertIn('the journal covers the time before the reboot', summary)
+        self.assertIn('the journal reaches back past --since', summary)
+        self.assertNotIn('INCOMPLETE', summary)
         self.assertIn('Xid 43 -> gpu 0 GPU-A', summary)
         journal_calls = [c for c in calls if c[0] == 'journalctl']
         self.assertIn('_TRANSPORT=kernel', journal_calls[0])
@@ -309,8 +312,27 @@ class GpuEvidenceTests(unittest.TestCase):
         module.run = self.fake_journal('2026-11-05T14:30:00+00:00 node-A kernel: Linux version 6.8\n', covers=False)
         module.boot_time = lambda: dt.datetime(2026, 11, 5, 14, 30, tzinfo=dt.timezone.utc)
         summary = self.run_main(module, self.tmp / 'ev-reboot2', '--since', '2026-11-05 13:40:00 UTC')
-        self.assertIn('journal holds nothing from before the reboot', summary)
+        self.assertIn('kernel log INCOMPLETE: the journal holds no kernel message from before --since', summary)
         self.assertIn('undecided, not clean', summary)
+
+    def test_journal_of_own_user_only_is_unreadable(self):
+        """Not in adm/systemd-journal: no entries, exit 0, and only this hint on stderr."""
+        module = load(EVIDENCE, 'collect_gpu_evidence_mod4')
+
+        def fake_run(cmd):
+            if cmd[0] == 'journalctl':
+                return 0, '-- No entries --\n', ('Hint: You are currently not seeing messages from other users '
+                                                 'and the system.')
+            if any('--query-gpu' in c for c in cmd):
+                return 0, self.GPUS_CSV, ''
+            return 1, '', 'dmesg: read kernel buffer failed: Operation not permitted'
+        module.run = fake_run
+        module.boot_time = lambda: None
+        for since in ('2026-11-05 13:40:00 UTC', None):
+            args = ['--since', since] if since else []
+            summary = self.run_main(module, self.tmp / f'ev-own-{bool(since)}', *args)
+            self.assertIn('kernel log: UNREADABLE', summary)
+            self.assertNotIn('0 Xid line(s)', summary)
 
     def test_journal_without_permission_is_unreadable(self):
         module = load(EVIDENCE, 'collect_gpu_evidence_mod3')
@@ -433,6 +455,61 @@ class RecordBaselineTests(unittest.TestCase):
         self.assertNotEqual(out.returncode, 0)
         self.assertIn('no [PASS]', out.stderr)
 
+    def test_unchecked_and_missing_parts_are_reported(self):
+        self.record('base', 'Libfabric', 39.87, (10, 12))
+        # The current run: correctness off (-c 0 prints N/A), and no health check given.
+        (self.tmp / 'cur.log').write_text(nccl_log('Libfabric'))
+        (self.tmp / 'cur.txt').write_text(nccl_tests_output(39.5).replace('       0   ', '     N/A   '))
+        (self.tmp / 'hc.log').write_text('[PASS] 3-topology\n')
+        subprocess.run([sys.executable, '-I', str(BASELINE), 'record', '--out', str(self.tmp / 'base'),
+                        '--nccl-log', str(self.tmp / 'base.log'), '--nccl-tests', str(self.tmp / 'base.txt'),
+                        '--healthcheck', str(self.tmp / 'hc.log'), '--command', 'srun all_reduce_perf -b 8 -e 2G',
+                        '--nodes', '2', '--ranks-per-node', '8'], check=True, capture_output=True)
+        subprocess.run([sys.executable, '-I', str(BASELINE), 'record', '--out', str(self.tmp / 'cur'),
+                        '--nccl-log', str(self.tmp / 'cur.log'), '--nccl-tests', str(self.tmp / 'cur.txt'),
+                        '--command', 'srun all_reduce_perf -b 8 -e 2G', '--nodes', '2', '--ranks-per-node', '8'],
+                       check=True, capture_output=True)
+        self.assertIn('not checked (nccl-tests run with -c 0)', (self.tmp / 'cur.md').read_text())
+        out = self.compare().stdout
+        self.assertIn('MISSING         wrong elements', out)
+        self.assertIn('MISSING         health check', out)
+        self.assertNotIn('CHANGED         wrong elements', out)
+
+    def test_missing_nccl_tests_output_is_reported(self):
+        self.record('base', 'Libfabric', 39.87, (10, 12))
+        (self.tmp / 'cur.log').write_text(nccl_log('Libfabric'))
+        subprocess.run([sys.executable, '-I', str(BASELINE), 'record', '--out', str(self.tmp / 'cur'),
+                        '--nccl-log', str(self.tmp / 'cur.log'), '--command', 'srun all_reduce_perf -b 8 -e 2G',
+                        '--nodes', '2', '--ranks-per-node', '8'], check=True, capture_output=True)
+        self.assertIn('MISSING         nccl-tests', self.compare().stdout)
+
+    def test_output_name_with_dots_is_kept(self):
+        (self.tmp / 't.txt').write_text(nccl_tests_output(39.87))
+        subprocess.run([sys.executable, '-I', str(BASELINE), 'record', '--out', str(self.tmp / 'baseline-p5.48xlarge'),
+                        '--nccl-tests', str(self.tmp / 't.txt')], check=True, capture_output=True)
+        self.assertTrue((self.tmp / 'baseline-p5.48xlarge.json').is_file())
+        self.assertTrue((self.tmp / 'baseline-p5.48xlarge.md').is_file())
+
+    def test_bad_efa_snapshots_are_refused(self):
+        (self.tmp / 't.txt').write_text(nccl_tests_output(39.87))
+        empty = {'host': 'gpu-1', 'time_unix': 1.0, 'counters': {}}
+        (self.tmp / 'e1.json').write_text(json.dumps(empty))
+        (self.tmp / 'e2.json').write_text(json.dumps({**empty, 'time_unix': 2.0}))
+        reset = self.efa_pair('r', 'gpu-1', (10, 12))
+        after = json.loads((self.tmp / 'r-a.json').read_text())
+        after['counters']['rdmap0/port1']['rdma_read_bytes'] = -5
+        (self.tmp / 'r-a.json').write_text(json.dumps(after))
+        for pair, message in ((f'{self.tmp}/e1.json:{self.tmp}/e2.json', 'no EFA byte counters'),
+                              (reset, 'counter reset')):
+            out = subprocess.run([sys.executable, '-I', str(BASELINE), 'record', '--out', str(self.tmp / 'x'),
+                                  '--nccl-tests', str(self.tmp / 't.txt'), '--efa', pair],
+                                 capture_output=True, text=True)
+            self.assertNotEqual(out.returncode, 0, pair)
+            self.assertIn(message, out.stderr)
+        out = subprocess.run([sys.executable, '-I', str(EFA), 'diff', str(self.tmp / 'e1.json'),
+                              str(self.tmp / 'e2.json')], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 1)
+
     def test_different_shape_is_not_comparable(self):
         self.record('base', 'Libfabric', 39.87, (10, 12))
         self.record('cur', 'Libfabric', 39.87, (10, 12), command='srun all_reduce_perf -b 8 -e 128M')
@@ -507,8 +584,8 @@ class JobEvidenceTests(unittest.TestCase):
     def test_node_mode_reports_a_reboot_after_the_job_started(self):
         module = load(JOB_EVIDENCE, 'collect_job_evidence_mod')
         module.boot_time = lambda: dt.datetime(2026, 11, 5, 14, 30, tzinfo=dt.timezone.utc)
-        for covers, expected in ((True, 'covers the time before the reboot'),
-                                 (False, 'holds nothing from before the reboot')):
+        for covers, expected in ((True, 'reaches back past the job start'),
+                                 (False, 'Kernel log incomplete')):
             calls = []
 
             def fake_run(cmd, timeout=120, stdin=None, covers=covers):
@@ -521,7 +598,7 @@ class JobEvidenceTests(unittest.TestCase):
             module.run = fake_run
             state = module.node_state('2026-11-05 13:40:00 UTC', use_sudo=False)
             self.assertTrue(state['rebooted_after_since'])
-            self.assertEqual(state['before_reboot_covered'], covers)
+            self.assertEqual(state['kernel']['complete'], covers)
             lines = '\n'.join(module.node_summary('gpu-1', state))
             self.assertIn('Rebooted after the job started', lines)
             self.assertIn('all boots since 2026-11-05 13:40:00 UTC', lines)
@@ -571,6 +648,103 @@ class JobEvidenceTests(unittest.TestCase):
         lines = '\n'.join(module.node_summary('gpu-1', module.node_state('2026-11-05 13:40:00 UTC', False)))
         self.assertIn('Reboot check undecided: boot time unknown', lines)
 
+    def test_group_world_size_does_not_hide_a_silent_rank(self):
+        logs = self.tmp / 'ranks'
+        logs.mkdir()
+        (logs / 'agent.log').write_text('INFO torchrun Result: restart_count=0 group_rank=0 group_world_size=2 '
+                                        'LOCAL_WORLD_SIZE=8\n')
+        for rank in range(16):
+            text = f'world_size=16 rank={rank}\n'
+            if rank != 7:
+                text += self.timeout_line(rank, 50)
+            (logs / f'rank{rank}.log').write_text(text)
+        summary, data = self.collect('--logs', str(logs / '*.log'), '--year', '2026')
+        self.assertEqual(data['info']['world_size'], {'16': 16})
+        self.assertIn('Ranks that printed none: [7]', summary)
+        self.assertNotIn('Every rank', summary)
+
+    def test_ranks_without_a_log_are_not_called_silent(self):
+        logs = self.tmp / 'two'
+        logs.mkdir()
+        (logs / 'rank0.log').write_text('world_size=16\n' + self.timeout_line(0, 50))
+        (logs / 'rank1.log').write_text(self.timeout_line(1, 50))
+        summary, _ = self.collect('--logs', str(logs / '*.log'), '--year', '2026')
+        self.assertIn('No log was read for ranks 2-15', summary)
+        self.assertNotIn('Ranks that printed none', summary)
+
+    def test_unreadable_files_and_directories_do_not_crash(self):
+        run_dir = self.tmp / 'run'
+        (run_dir / 'subdir').mkdir(parents=True)
+        (run_dir / 'ok.log').write_text('RuntimeError: boom\n')
+        locked = run_dir / 'locked.log'
+        locked.write_text('RuntimeError: hidden\n')
+        locked.chmod(0)
+        self.addCleanup(locked.chmod, 0o644)
+        summary, data = self.collect('--logs', str(run_dir / '*'))
+        self.assertIn('subdir is not a regular file; skipped', summary)
+        if os.geteuid() != 0:  # root reads it anyway
+            self.assertTrue(any(f['category'] == 'unreadable' for f in data['findings']))
+        self.assertTrue(any(f['text'] == 'RuntimeError: boom' for f in data['findings']))
+
+    def test_syslog_style_kernel_logs_get_a_time(self):
+        kern = self.tmp / 'node-a.kern'
+        kern.write_text('Nov 05 13:44:27 node-A kernel: NVRM: Xid (PCI:0000:57:00): 43, pid=24208\n'
+                        '[Thu Nov  5 13:44:30 2026] NVRM: Xid (PCI:0000:57:00): 43, pid=24209\n')
+        out = subprocess.run([sys.executable, '-I', str(JOB_EVIDENCE), '--out', str(self.tmp / 'ev'),
+                              '--kernel-log', str(kern), '--year', '2026'],
+                             capture_output=True, text=True, env={**os.environ, 'TZ': 'UTC'})
+        self.assertEqual(out.returncode, 0, out.stderr)
+        data = json.loads((self.tmp / 'ev/findings.json').read_text())
+        self.assertEqual([f['time'] for f in data['findings']],
+                         ['2026-11-05T13:44:27+00:00', '2026-11-05T13:44:30+00:00'])
+
+    def test_node_summary_shows_errors_before_boot_noise(self):
+        module = load(JOB_EVIDENCE, 'collect_job_evidence_noise')
+        noise = [f'2026-11-05T13:0{i}:00+00:00 h kernel: nvme nvme{i}: 8/0/0 default/read/poll queues' for i in range(5)]
+        oom = '2026-11-05T13:44:00+00:00 h kernel: Out of memory: Killed process 4242 (pt_data_worker)'
+        state = {'kernel': {'source': 'journalctl', 'lines': noise + [oom], 'scope': 'x', 'complete': True},
+                 'gpus': [], 'compute_apps': [], 'efa_bytes': {}, 'full_filesystems': []}
+        self.assertIn('Killed process 4242', '\n'.join(module.node_summary('gpu-1', state)))
+
+    def test_node_mode_distrusts_a_journal_that_warns(self):
+        """If journalctl says it cannot see the system's messages, what it printed is not the kernel log."""
+        module = load(JOB_EVIDENCE, 'collect_job_evidence_warn')
+        module.boot_time = lambda: None
+        hint = 'Hint: You are currently not seeing messages from other users and the system.'
+        module.run = lambda cmd, timeout=120, stdin=None: (
+            (0, XID_LINE + '\n', hint) if 'journalctl' in cmd else (1, '', 'not permitted'))
+        for since in ('2026-11-05 13:40:00 UTC', None):
+            state = module.node_state(since, use_sudo=False)
+            self.assertIsNone(state['kernel']['source'], since)
+            self.assertFalse(state['kernel']['complete'])
+            self.assertIn('Kernel log incomplete: kernel log unreadable', '\n'.join(module.node_summary('h', state)))
+
+    def test_node_mode_details(self):
+        """sudo -n, the retry without gpu_recovery_action, and a failed compute-process query."""
+        module = load(JOB_EVIDENCE, 'collect_job_evidence_node')
+        module.boot_time = lambda: None
+        calls = []
+
+        def fake_run(cmd, timeout=120, stdin=None):
+            calls.append(cmd)
+            if 'gpu_recovery_action' in ' '.join(cmd):
+                return 2, '', 'Field "gpu_recovery_action" is not a valid field to query.'
+            if '--query-gpu=index,uuid,pci.bus_id' in cmd:
+                return 0, '0, GPU-A, 00000000:57:00.0\n', ''
+            if any('--query-compute-apps' in c for c in cmd):
+                return 9, '', 'Unknown Error'
+            if 'journalctl' in cmd:
+                return 0, XID_LINE + '\n', ''
+            return 0, '', ''
+        module.run = fake_run
+        state = module.node_state('2026-11-05 13:40:00 UTC', use_sudo=True)
+        reads = [c for c in calls if 'journalctl' in c or 'dmesg' in c]
+        self.assertTrue(reads and all(c[:2] == ['sudo', '-n'] for c in reads), reads)
+        self.assertEqual(state['gpus'], [['0', 'GPU-A', '00000000:57:00.0']])
+        lines = '\n'.join(module.node_summary('gpu-1', state))
+        self.assertIn("recovery actions: {'unavailable': 1}", lines)
+        self.assertIn('Compute-process query FAILED', lines)
+
     def test_benign_lines_are_not_errors(self):
         log = self.tmp / 'ok.log'
         log.write_text('AIM344 replica check: step=19; 16/16 checksums agree; 0 mismatches.\n'
@@ -608,6 +782,10 @@ class JobEvidenceTests(unittest.TestCase):
         self.assertIn("recovery actions: {'None': 1}", summary)
         self.assertIn('/run/aim344-checkpoints is 100% full', summary)
         self.assertEqual(data['info']['world_size'], {'16': 1})
+        # The job start reached node mode: the nodes read every boot since then, not -k.
+        journal = [c for c in calls.read_text().splitlines() if c.startswith('journalctl ')]
+        self.assertTrue(journal and all('_TRANSPORT=kernel' in c and '--since' in c
+                                        for c in journal if '-n 1' not in c), journal)
         self.assertTrue((self.tmp / 'ev/nodes/gpu-2.json').is_file())
         for call in calls.read_text().splitlines():
             command = call.split(' ', 1)[0]
@@ -616,6 +794,7 @@ class JobEvidenceTests(unittest.TestCase):
                 self.assertRegex(call, r'^scontrol show ', call)
             if command == 'ssh':
                 self.assertIn('--node-mode', call)
+                self.assertIn('--since', call)
             if command == 'nvidia-smi':
                 self.assertNotRegex(call, r'(-r|--gpu-reset)\b', call)
 
@@ -655,7 +834,8 @@ class InstallTests(unittest.TestCase):
             self.assertIn(f'{args[0]} needs a value', out.stderr)
 
     def test_this_folder_is_never_a_destination(self):
-        for args in (['--dest', str(SKILLS), '--uninstall'], ['--dest', str(SKILLS), '--force']):
+        for args in (['--dest', str(SKILLS), '--uninstall'], ['--dest', str(SKILLS), '--force'],
+                     ['--dest', str(SKILLS / 'gpu-stop-cost'), '--force'], ['--dest', str(SKILLS / 'new/inside')]):
             out = subprocess.run(['bash', str(SKILLS / 'install.sh'), *args], capture_output=True, text=True,
                                  env=self.env)
             self.assertEqual(out.returncode, 2, args)
@@ -690,6 +870,14 @@ class InstallTests(unittest.TestCase):
             remaining = {p.name for p in (self.tmp / 'home' / base).iterdir()}
             self.assertFalse(remaining & EXPECTED, base)
         self.assertTrue(other.is_dir())
+
+    def test_linked_install_uninstalls(self):
+        dest = self.tmp / 'linked'
+        self.install('--dest', str(dest), '--link')
+        out = self.install('--dest', str(dest), '--uninstall')
+        self.assertEqual(out.count('removed'), len(EXPECTED))
+        self.assertEqual(list(dest.iterdir()), [])
+        self.assertEqual({p.name for p in SKILL_DIRS}, EXPECTED)
 
     def test_project_install_with_links(self):
         project = self.tmp / 'project'

@@ -11,7 +11,7 @@ Writes into --out (default evidence-<job or time>/):
   summary.md       read this first: job state, transport lines, the earliest errors across all
                    ranks sorted by time, timeouts per rank, node findings, and what was not collected
   findings.json    matched lines with category, time, rank, file and line number: per category,
-                   the earliest 200 by time and the first untimed line of each file. Counts and the
+                   the earliest 200 by time and the first untimed line of each file and category. Counts and the
                    ranks that printed a timeout are computed from every line, not from this list
   job/             sacct and scontrol output (with --job)
   logs/            copies of the logs that were read, under their path relative to the logs'
@@ -24,7 +24,8 @@ Writes into --out (default evidence-<job or time>/):
 --nodes-via ssh runs this script on each node with `ssh <node> python3 - --node-mode`;
 --nodes-via srun uses `srun --overlap --jobid <job>` and needs the job to be still running.
 Both only read. --sudo reads the kernel log through `sudo -n`. Log times without a zone are taken
-as UTC. --since, and the job start from sacct that it defaults to, are read in each node's local
+as UTC, except dmesg -T and syslog-style times ("Nov 05 13:44:27"), which are local time; save
+kernel logs with `journalctl -k -o short-iso-precise --utc` to avoid the question. --since, and the job start from sacct that it defaults to, are read in each node's local
 time unless they carry a zone, as Slurm prints job times in local time.
 With --since, kernel messages of every boot since then are read (journalctl _TRANSPORT=kernel);
 a node that rebooted in that window and whose journal holds nothing from before it is reported
@@ -70,12 +71,19 @@ INFO_RES = {
     'plugin': re.compile(r'NET/OFI Initializing (aws-ofi-nccl \S+)'),
     'init_complete': re.compile(r'Init COMPLETE'),
     'nccl_version': re.compile(r'NCCL version (\S+)'),
-    'world_size': re.compile(r'world_size=(\d+)|WORLD_SIZE=(\d+)'),
+    # Not group_world_size (torchrun's node count) or LOCAL_WORLD_SIZE (ranks per node).
+    'world_size': re.compile(r'(?<![\w])(?:world_size|WORLD_SIZE)=(\d+)'),
 }
 RANK_RE = re.compile(r'\[rank(\d+)\]|\[Rank (\d+)\]|\brank[= ](\d+)\b', re.I)
 ISO_RE = re.compile(r'(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2}(?:\.\d+)?)(Z|[+-]\d{2}:?\d{2})?')
 GLOG_RE = re.compile(r'\[[EWIF](\d{2})(\d{2}) (\d{2}:\d{2}:\d{2}(?:\.\d+)?)')
 DMESG_T_RE = re.compile(r'\[\w{3} (\w{3}) +(\d+) (\d{2}:\d{2}:\d{2}) (\d{4})\]')
+# journalctl's default output and syslog: "Nov 05 13:44:27 host ...", in local time, without a year.
+SYSLOG_RE = re.compile(r'^(?:<\d+>)?([A-Z][a-z]{2}) +(\d{1,2}) (\d{2}:\d{2}:\d{2})(?:\.\d+)? ')
+RANK_FILE_RE = re.compile(r'rank[-_]?(\d+)', re.I)
+# Word boundaries keep "default", "failover" and the like out.
+ERRORISH = re.compile(r'\b(errors?|fail(ed|ure)?|faults?|killed|out of memory|oom-kill|uncorrectable|reset|'
+                      r'read-only|fallen off|timed? ?out|hardware error)\b', re.I)
 UNIX_RE = re.compile(r'timestamp=(\d{10}(?:\.\d+)?)')
 KERNEL_INTEREST = re.compile(r'NVRM|Xid|\befa\b|\boom|Out of memory|Killed process|I/O error|EXT4-fs|'
                              r'nvme|NVMe|Hardware Error|mce:|PCIe Bus Error|AER', re.I)
@@ -119,8 +127,14 @@ def parse_time(line, year):
             pass
     m = DMESG_T_RE.search(line)
     if m:
-        try:
-            return dt.datetime.strptime(' '.join(m.groups()), '%b %d %H:%M:%S %Y').replace(tzinfo=UTC)
+        try:  # dmesg -T prints local time
+            return dt.datetime.strptime(' '.join(m.groups()), '%b %d %H:%M:%S %Y').astimezone(UTC)
+        except ValueError:
+            pass
+    m = SYSLOG_RE.search(line)
+    if m:
+        try:  # local time, and the year comes from --year
+            return dt.datetime.strptime(f'{year} {" ".join(m.groups())}', '%Y %b %d %H:%M:%S').astimezone(UTC)
         except ValueError:
             pass
     m = UNIX_RE.search(line)
@@ -132,6 +146,18 @@ def parse_time(line, year):
 def code(text):
     # Inline code that survives backticks inside the text.
     return f'`` {text} ``' if '`' in text else f'`{text}`'
+
+
+def compact(ranks):
+    """[2, 3, 4, 7] -> '2-4, 7'."""
+    out, start = [], None
+    for i, r in enumerate(ranks):
+        if start is None:
+            start = r
+        if i + 1 == len(ranks) or ranks[i + 1] != r + 1:
+            out.append(str(start) if start == r else f'{start}-{r}')
+            start = None
+    return ', '.join(out)
 
 
 def rank_of(line):
@@ -196,36 +222,54 @@ def journal_entries(out):
 
 
 def journal_denied(err):
-    # Without permission journalctl prints no entries and exits 0; only this hint tells it apart.
-    return "insufficient permissions" in err or "No journal files" in err
+    # journalctl exits 0 with no entries when it may not read the system journal; only a hint on
+    # stderr says so: "insufficient permissions", "No journal files", or, when the user can read
+    # only their own journal, "not seeing messages from other users and the system".
+    return any(hint in err for hint in ("insufficient permissions", "No journal files", "not seeing messages"))
 
 
 def read_kernel(prefix, since):
-    """Kernel lines since --since across all boots in the journal, or of the current boot without
-    --since. Returns (source, lines, all_boots); source is None if no reader worked."""
+    """Read the kernel log and say whether the result is complete. Returns a dict with source (the
+    command that worked, or None), lines, scope, complete, and a note when it is not complete.
+
+    With a readable --since, kernel messages of every boot since then are read: journalctl -k
+    implies -b, the current boot only, while matching _TRANSPORT=kernel covers any number of
+    reboots. The window counts as complete only if the journal also holds a kernel message from
+    before --since: the journal drops its oldest entries first, so that shows nothing in the window
+    was dropped, and that this user can read the system journal at all."""
     base = prefix + ["journalctl", "--utc", "--no-pager", "-o", "short-iso-precise"]
-    readers = []
-    if parse_since(since):
-        # journalctl -k implies -b (current boot only); matching the transport covers every boot
-        # since the job start, however many reboots came after it.
-        readers.append((base + ["_TRANSPORT=kernel", "--since", journal_since(since)], True))
-    else:
-        readers.append((base + ["-k"] + (["--since", since] if since else []), False))
-    readers.append((prefix + ["dmesg", "-T"], False))  # the running kernel's buffer only
-    for cmd, all_boots in readers:
+    parsed = parse_since(since)
+    if parsed:
+        window = journal_since(since)
+        cmd = base + ["_TRANSPORT=kernel", "--since", window]
         rc, out, err = run(cmd)
-        if rc == 0 and not journal_denied(err) and (cmd[len(prefix)] == "journalctl" or out.strip()):
-            return " ".join(cmd), journal_entries(out), all_boots
-    return None, [], False
-
-
-def journal_covers(prefix, since, boot):
-    """True if the journal holds any entry between --since and the boot, so a reboot in that window
-    did not take the earlier kernel lines with it."""
-    cmd = prefix + ["journalctl", "--utc", "--no-pager", "-o", "short-iso-precise", "-n", "1",
-                    "--since", journal_since(since), "--until", f"{boot:%Y-%m-%d %H:%M:%S} UTC"]
+        if rc == 0 and not journal_denied(err):
+            lines = journal_entries(out)
+            rc2, out2, err2 = run(base + ["_TRANSPORT=kernel", "-n", "1", "--until", window])
+            if rc2 == 0 and not journal_denied(err2) and journal_entries(out2):
+                return {"source": " ".join(cmd), "lines": lines, "scope": f"all boots since {window}",
+                        "complete": True}
+            if lines:
+                return {"source": " ".join(cmd), "lines": lines, "scope": f"all boots since {window}",
+                        "complete": False,
+                        "note": "the journal holds no kernel message from before --since (not kept, or "
+                                "not readable by this user), so lines in the window may be missing"}
+    else:
+        cmd = base + ["-k"] + (["--since", since] if since else [])
+        rc, out, err = run(cmd)
+        # Every boot logs kernel messages, so an empty current boot means the journal is not readable.
+        if rc == 0 and not journal_denied(err) and journal_entries(out):
+            return {"source": " ".join(cmd), "lines": journal_entries(out), "scope": "current boot only",
+                    "complete": True}
+    cmd = prefix + ["dmesg", "-T"]
     rc, out, err = run(cmd)
-    return rc == 0 and not journal_denied(err) and bool(journal_entries(out))
+    if rc == 0 and out.strip():
+        return {"source": " ".join(cmd), "lines": out.splitlines(), "scope": "current boot only (ring buffer)",
+                "complete": False,
+                "note": "only the kernel ring buffer was readable: it holds the current boot only and drops "
+                        "its oldest lines when full"}
+    return {"source": None, "lines": [], "scope": None, "complete": False,
+            "note": "kernel log unreadable (try --sudo)"}
 
 
 def node_state(since, use_sudo):
@@ -241,14 +285,9 @@ def node_state(since, use_sudo):
     rebooted, note = reboot_check(boot, since)
     state['rebooted_after_since'] = rebooted
     state['reboot_check'] = note
-    source, lines, all_boots = read_kernel(prefix, since)
-    if source:
-        state['kernel'] = {'source': source, 'lines': [l for l in lines if KERNEL_INTEREST.search(l)],
-                           'scope': f'all boots since {journal_since(since)}' if all_boots else 'current boot only'}
-    else:
-        state['kernel'] = {'source': None, 'error': 'kernel log unreadable (try --sudo); undecided, not clean'}
-    if rebooted:
-        state['before_reboot_covered'] = bool(source and all_boots and journal_covers(prefix, since, boot))
+    kernel = read_kernel(prefix, since)
+    kernel['lines'] = [l for l in kernel['lines'] if KERNEL_INTEREST.search(l)]
+    state['kernel'] = kernel
 
     rc, out, err = run(['nvidia-smi', '--query-gpu=index,uuid,pci.bus_id,gpu_recovery_action', '--format=csv,noheader'])
     if rc != 0:
@@ -258,8 +297,10 @@ def node_state(since, use_sudo):
     state['gpus'] = [[c.strip() for c in row.split(',')] for row in out.splitlines() if row.strip()] if rc == 0 else None
     if rc != 0:
         state['gpu_error'] = (err or '').strip() or f'nvidia-smi exited {rc}'
-    rc, out, _ = run(['nvidia-smi', '--query-compute-apps=gpu_uuid,pid,process_name', '--format=csv,noheader'])
+    rc, out, err = run(['nvidia-smi', '--query-compute-apps=gpu_uuid,pid,process_name', '--format=csv,noheader'])
     state['compute_apps'] = [l.strip() for l in out.splitlines() if l.strip()] if rc == 0 else None
+    if rc != 0:
+        state['compute_apps_error'] = (err or '').strip() or f'nvidia-smi exited {rc}'
 
     efa = {}
     for counter in sorted(Path('/sys/class/infiniband').glob('*/ports/*/hw_counters/*bytes*')):
@@ -320,7 +361,7 @@ def analyse(files, year):
     what was kept."""
     info = {k: {} for k in INFO_RES}
     per_cat, kept, untimed, other = {}, {}, {}, []
-    ranks = {'timeout': set(), 'seen': set()}
+    ranks = {'timeout': set(), 'seen': set(), 'present': set()}
     seq = 0
     for f in files:
         try:
@@ -328,10 +369,16 @@ def analyse(files, year):
         except OSError as e:
             other.append({'category': 'unreadable', 'file': str(f), 'line': 0, 'text': str(e)})
             continue
+        file_rank = RANK_FILE_RE.search(Path(f).name)
+        if file_rank:
+            ranks['present'].add(int(file_rank.group(1)))
         with handle:
             last_time = None
             for n, line in enumerate(handle, 1):
                 line = line.rstrip('\n')
+                line_rank = rank_of(line)
+                if line_rank is not None:
+                    ranks['present'].add(line_rank)
                 line_time = parse_time(line, year)
                 if line_time:
                     last_time = line_time
@@ -409,16 +456,15 @@ def node_summary(host, s):
                      f'{len(k["lines"])} line(s) of interest, {len(xids)} Xid')
         for l in xids[:5]:
             lines.append(f'  - {code(l.strip()[:300])}')
-        for l in [l for l in k['lines'] if 'Xid' not in l][:5]:
+        # Error lines first, so boot noise (nvme, EXT4 mounts, AER) does not hide an OOM kill.
+        others = [l for l in k['lines'] if 'Xid' not in l]
+        others = [l for l in others if ERRORISH.search(l)] + [l for l in others if not ERRORISH.search(l)]
+        for l in others[:5]:
             lines.append(f'  - {code(l.strip()[:300])}')
-    else:
-        lines.append(f'- Kernel log: {k.get("error", "not collected")}')
-    if s.get('rebooted_after_since'):
-        if s.get('before_reboot_covered'):
-            lines.append('  - The journal covers the time before the reboot, so its lines are included above.')
-        else:
-            lines.append('  - The journal holds nothing from before the reboot: Xid history before it is '
-                         'undecided, not clean.')
+    if not k.get('complete'):
+        lines.append(f'- Kernel log incomplete: {k.get("note", "not collected")}. Xid history is undecided, not clean.')
+    elif s.get('rebooted_after_since'):
+        lines.append('  - The journal reaches back past the job start, so lines from before the reboot are included.')
     if s.get('gpus') is None:
         lines.append(f'- GPUs: query FAILED ({s.get("gpu_error")}); treat as "Not yet", not "None"')
     else:
@@ -427,8 +473,13 @@ def node_summary(host, s):
             a = g[3] if len(g) > 3 else 'unavailable'
             actions[a] = actions.get(a, 0) + 1
         lines.append(f'- GPUs visible: {len(s["gpus"])}; recovery actions: {actions}')
-    if s.get('compute_apps'):
+    if s.get('compute_apps') is None:
+        lines.append(f'- Compute-process query FAILED ({s.get("compute_apps_error", "?")}): whether processes '
+                     'still hold the GPUs is undecided')
+    elif s['compute_apps']:
         lines.append(f'- Processes still on GPUs: {len(s["compute_apps"])}')
+    else:
+        lines.append('- Processes still on GPUs: none')
     efa_devices = sorted({k.split('/')[0] for k in s.get('efa_bytes', {})})
     lines.append(f'- EFA devices with byte counters: {len(efa_devices)} {efa_devices}')
     for fs in s.get('full_filesystems', []):
@@ -446,9 +497,13 @@ def write_summary(out_dir, job_info, info, findings, per_cat, ranks, names, node
     s.append(f'- `Using network`: {info["using_network"] or "not found (was NCCL_DEBUG=INFO set?)"}')
     s.append(f'- Plugin: {info["plugin"] or "no NET/OFI line"}')
     s.append(f'- NCCL version: {info["nccl_version"] or "not logged"}')
-    world = next(iter(info['world_size']), None)
+    worlds = sorted(info['world_size'], key=int)
+    world = worlds[0] if len(worlds) == 1 else None
     s.append(f'- `Init COMPLETE` lines: {sum(info["init_complete"].values())}'
              + (f' (world size {world})' if world else ''))
+    if len(worlds) > 1:
+        s.append(f'- Several world sizes in the logs ({", ".join(worlds)}): several jobs or process groups; '
+                 'silent ranks are undecided.')
     if any(n.lower().startswith('socket') for n in info['using_network']):
         s.append('- **NCCL is using TCP sockets between nodes**: check the plugin and NCCL_NET.')
     s += ['', '## Earliest errors across all logs', '']
@@ -479,9 +534,16 @@ def write_summary(out_dir, job_info, info, findings, per_cat, ranks, names, node
               f'- Ranks that printed a timeout: {timeout_ranks}']
         if world:
             silent = sorted(set(range(int(world))) - set(timeout_ranks))
-            if silent:
-                s.append(f'- Ranks that printed none: {silent}. Read their last lines and stacks first.')
-            else:
+            # A rank whose log was not read is not evidence of a rank that stayed silent.
+            read = set(ranks['present'])
+            quiet = [r for r in silent if r in read]
+            unread = [r for r in silent if r not in read]
+            if quiet:
+                s.append(f'- Ranks that printed none: {quiet}. Read their last lines and stacks first.')
+            if unread:
+                s.append(f'- No log was read for ranks {compact(unread)}: whether they printed a timeout is '
+                         'undecided. Collect their logs.')
+            if not silent:
                 s.append(f'- Every rank of world size {world} printed a timeout: read the collective each '
                          'waited in, then each node\'s kernel log.')
         else:
@@ -534,7 +596,11 @@ def main():
         matched = sorted(glob.glob(pattern)) or ([pattern] if Path(pattern).exists() else [])
         if not matched:
             notes.append(f'no file matches {pattern}')
-        files += matched
+        for m in matched:
+            if Path(m).is_file():
+                files.append(m)
+            else:
+                notes.append(f'{m} is not a regular file; skipped')
     files = list(dict.fromkeys(files))
 
     year = args.year
@@ -548,13 +614,16 @@ def main():
     common = os.path.commonpath([os.path.dirname(a) for a in absolute]) if absolute else ''
     names = {f: os.path.relpath(a, common) for f, a in zip(files, absolute)}
     for f in files:
-        size_mb = os.path.getsize(f) / 2**20
-        if size_mb <= args.max_copy_mb:
-            target = out_dir / 'logs' / names[f]
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(f, target)
-        else:
-            notes.append(f'{f} is {size_mb:.0f} MB; analysed in place, not copied')
+        try:
+            size_mb = os.path.getsize(f) / 2**20
+            if size_mb <= args.max_copy_mb:
+                target = out_dir / 'logs' / names[f]
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(f, target)
+            else:
+                notes.append(f'{f} is {size_mb:.0f} MB; analysed in place, not copied')
+        except OSError as e:
+            notes.append(f'{f} not copied: {e}')
     findings, info, per_cat, ranks = analyse(files, year)
 
     nodes, missing = {}, []

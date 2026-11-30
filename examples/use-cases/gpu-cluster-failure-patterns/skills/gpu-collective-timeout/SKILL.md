@@ -53,8 +53,9 @@ Three patterns, for one process group that runs only collectives, in eager mode:
      together, and it does not show their sizes.
    - Record **mismatch** if two calls conflict, **match** if all ranks agree,
      or **undecided** otherwise. Do not guess.
-4. **Before any reboot**, save each node's kernel log (`dmesg -T` or
-   `journalctl -k`) and run its GPU and EFA checks. Look for OOM kills,
+4. **Before any reboot**, save each node's kernel log with UTC times
+   (`journalctl -k -o short-iso-precise --utc`; `dmesg -T` prints local
+   time and only the current boot) and run its GPU and EFA checks. Look for OOM kills,
    `NVRM: Xid`, EFA, NVMe or file-system errors. If an Xid appears, load
    `gpu-xid-recovery`.
 5. Report the earliest error, the per-rank stack findings, the
@@ -77,8 +78,9 @@ Then `kill -USR1 <pid>` prints that process's Python traceback to stderr.
 Never send it to a process unless the user confirms the handler is installed.
 
 If the handler is not installed, `py-spy dump --pid <pid>` (if available on
-the node) reads a stack without signalling the process. Ask before running
-either on a production job.
+the node) reads a stack without a handler: it attaches with ptrace, which
+pauses the process briefly and may need root or ptrace permission. Ask
+before running either on a production job.
 
 ## Version note
 

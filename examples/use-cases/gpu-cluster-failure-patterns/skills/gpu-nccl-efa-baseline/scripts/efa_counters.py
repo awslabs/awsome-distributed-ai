@@ -41,6 +41,9 @@ def snapshot(root: Path) -> dict:
 
 
 def diff(before: dict, after: dict) -> int:
+    if not before["counters"] or not after["counters"]:
+        print("error: a snapshot holds no EFA byte counters; is EFA present on this node?", file=sys.stderr)
+        return 1
     if before.get("host") != after.get("host"):
         print(f"warning: snapshots come from different hosts: "
               f"{before.get('host')} vs {after.get('host')}", file=sys.stderr)
