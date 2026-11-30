@@ -46,7 +46,9 @@ RECORD_BYTES = 512
 
 def gather_records(record, world):
     """All-gather one tuple of plain values per rank as a fixed-size uint8 tensor on the GPU."""
-    raw = repr(record).encode()[:RECORD_BYTES - 2]
+    raw = repr(record).encode()
+    if len(raw) > RECORD_BYTES - 2:
+        raise SystemExit(f"rank record of {len(raw)} bytes exceeds {RECORD_BYTES - 2}; shorten the host name")
     buf = torch.zeros(RECORD_BYTES, dtype=torch.uint8, device="cuda")
     buf[:2] = torch.tensor([len(raw) // 256, len(raw) % 256], dtype=torch.uint8)
     buf[2:2 + len(raw)] = torch.tensor(list(raw), dtype=torch.uint8)
@@ -100,8 +102,13 @@ def main():
     props = torch.cuda.get_device_properties(local_rank)
     uuid = str(getattr(props, "uuid", "unknown"))
     nonfinite = int((~torch.isfinite(c)).sum().item())
+    # The node identity: hostnames can repeat across nodes on some images, boot IDs do not.
+    try:
+        node_id = open("/proc/sys/kernel/random/boot_id").read().strip()
+    except OSError:
+        node_id = env("SLURM_NODEID", "GROUP_RANK", default=socket.gethostname())
     mine = (rank, socket.gethostname(), local_rank, uuid, props.name, digest, nonfinite,
-            torch.cuda.device_count())
+            torch.cuda.device_count(), node_id)
 
     # all_gather_object pickles through NumPy, which many training containers lack, so the
     # records travel as fixed-size byte tensors instead.
@@ -114,12 +121,12 @@ def main():
             groups[r[5]].append(r)
         print(f"world={world} size={args.size} iters={args.iters} dtype={args.dtype} "
               f"torch={torch.__version__} cuda={torch.version.cuda}")
-        hosts = {r[1]: r[7] for r in gathered}
-        gpus = sum(hosts.values())
-        print(f"checked {world} of {gpus} GPUs on {len(hosts)} node(s)")
-        if world < gpus:
-            print(f"warning: only {world} of the {gpus} GPUs on these nodes are ranks; launch one task per GPU "
-                  "(srun --ntasks=<nodes x GPUs per node>) to check them all")
+        nodes = {r[8]: r[7] for r in gathered}
+        gpus = sum(nodes.values())
+        print(f"checked {world} of {gpus} allocated GPUs on {len(nodes)} node(s)")
+        if world != gpus:
+            print(f"warning: {world} ranks for {gpus} allocated GPUs; launch one task per GPU "
+                  "(srun --ntasks=<nodes x GPUs per node>) so that every GPU is checked once")
         models = {r[4] for r in gathered}
         if len(models) > 1:
             print(f"warning: mixed GPU models {sorted(models)}; hashes may differ legitimately")

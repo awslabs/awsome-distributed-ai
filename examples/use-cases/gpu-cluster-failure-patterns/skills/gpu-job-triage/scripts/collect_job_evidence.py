@@ -33,6 +33,7 @@ undecided. Nothing is restarted, drained, cancelled or reset.
 """
 import argparse
 import datetime as dt
+import collections
 import glob
 import heapq
 import json
@@ -62,7 +63,8 @@ ERROR_PATTERNS = [
     ('memory', r'Out of memory|OutOfMemoryError|oom-kill|oom_reaper|Killed process|killed by signal'),
     # Replica checks report a disagreeing rank as "checksum ... differs" or "N/M checksums agree".
     ('numeric', r'\bNaN\b|loss\W{0,3}(is\W{0,3})?nan\b|checksum mismatch|\b[1-9]\d* mismatch|'
-                r'checksum \S+ differs|differs from the other|differed on \d+ of'),
+                r'checksum \S+ differs from the other \d+ ranks|rank \d+ differed on \d+ of \d+ steps|'
+                r'RESULT: MISMATCH'),
     ('python_error', r'Traceback \(most recent call last\)|\b[A-Z]\w*(Error|Exception): '),
     ('exit', r'SIGABRT|SIGSEGV|SIGBUS|exited with exit code [1-9]|exitcode\s*:\s*-?[1-9]|'
              r'ChildFailedError|srun: error'),
@@ -87,6 +89,8 @@ RANK_FILE_RE = re.compile(r'rank[-_]?(\d+)', re.I)
 ERRORISH = re.compile(r'\b(errors?|fail(ed|ure)?|faults?|killed|out of memory|oom-kill|uncorrectable|reset|'
                       r'read-only|fallen off|timed? ?out|hardware error)\b', re.I)
 UNIX_RE = re.compile(r'timestamp=(\d{10}(?:\.\d+)?)')
+TIME_IN_LINE = re.compile(ISO_RE.pattern + '|' + GLOG_RE.pattern + '|' + DMESG_T_RE.pattern + '|'
+                          + SYSLOG_RE.pattern.lstrip('^') + '|' + UNIX_RE.pattern)
 KERNEL_INTEREST = re.compile(r'NVRM|Xid|\befa\b|\boom|Out of memory|Killed process|I/O error|EXT4-fs|'
                              r'nvme|NVMe|Hardware Error|mce:|PCIe Bus Error|AER', re.I)
 MAX_MATCHES_PER_CATEGORY = 200
@@ -349,7 +353,14 @@ def slurm_job(job, out_dir, notes):
             info['nodelist'] = m.group(1)
         # Clusters without Slurm accounting (AWS PCS by default) have no sacct record: take the
         # state and times from scontrol, so the job start still reaches the reboot check.
-        for key, field in (('state', 'JobState'), ('exitcode', 'ExitCode'), ('start', 'StartTime'), ('end', 'EndTime')):
+        state = re.search(r'\bJobState=(\S+)', sc)
+        state = state.group(1) if state else ''
+        fields = [('state', 'JobState'), ('exitcode', 'ExitCode')]
+        if state != 'PENDING':  # a pending job's StartTime is a forecast
+            fields.append(('start', 'StartTime'))
+        if state not in ('PENDING', 'RUNNING', 'SUSPENDED', 'CONFIGURING', 'COMPLETING'):
+            fields.append(('end', 'EndTime'))  # a running job's EndTime is its time limit
+        for key, field in fields:
             m = re.search(rf'\b{field}=(\S+)', sc)
             if m and not info.get(key) and m.group(1) not in ('Unknown', 'None', '(null)'):
                 info[key] = m.group(1)
@@ -520,19 +531,22 @@ def write_summary(out_dir, job_info, info, findings, per_cat, ranks, names, node
         s += ['A time marked `~` is the time of the last timed line above it in the same file.', '',
               '| Time (UTC) | Category | Rank | Where | Line |', '|---|---|---|---|---|']
         # One row per distinct line, with a count, so a retry loop does not fill the table.
-        rows, repeats = [], {}
+        # Count every repeat first (lines that differ only in their time stamp are the same line),
+        # then show the first 15 distinct lines.
+        def same_line(f):
+            return f['category'], TIME_IN_LINE.sub('', f['text'])
+        repeats = collections.Counter(same_line(f) for f in timed)
+        rows, seen = [], set()
         for f in timed:
-            key = (f['category'], f['text'])
-            if key in repeats:
-                repeats[key] += 1
+            if same_line(f) in seen:
                 continue
-            repeats[key] = 1
+            seen.add(same_line(f))
             rows.append(f)
             if len(rows) == 15:
                 break
         for f in rows:
             text = f['text'].replace('|', '\\|')[:200]
-            more = repeats[(f['category'], f['text'])]
+            more = repeats[same_line(f)]
             s.append(f'| {"~" if f.get("time_approx") else ""}{f["time"]} | {f["category"]} | {f["rank"] if f["rank"] is not None else ""} | '
                      f'{names.get(f["file"], f["file"])}:{f["line"]}{f" (and {more - 1} more)" if more > 1 else ""} | {code(text)} |')
     else:
@@ -550,7 +564,12 @@ def write_summary(out_dir, job_info, info, findings, per_cat, ranks, names, node
     s += [f'- {name}: {count}' for name, count in sorted(per_cat.items(), key=lambda kv: -kv[1])] or ['- none']
     timeout_ranks, seen_ranks = ranks['timeout'], ranks['seen']
     problems = {name for name in per_cat if name != 'exit'}
-    if not problems:
+    readable = len(names) - sum(1 for f in findings if f['category'] == 'unreadable')
+    state = job_info.get('state', '')
+    ended_badly = per_cat.get('exit') or state.startswith(('FAILED', 'CANCELLED', 'TIMEOUT', 'NODE_FAIL',
+                                                           'OUT_OF_MEMORY', 'PREEMPTED', 'DEADLINE'))
+    # Only for a job that ended badly, with logs that were read: a clean or running job is not a hang.
+    if not problems and readable > 0 and ended_badly:
         s += ['', '## Pattern', '',
               '- No error and no collective timeout before the job ended' + (' (killed or cancelled)' if per_cat.get('exit') else '')
               + ': the "progress stops and nothing prints" pattern. Read the stack of every rank and DataLoader '

@@ -795,6 +795,49 @@ class JobEvidenceTests(unittest.TestCase):
         self.assertIn('(and 6 more)', rows[0])
         self.assertNotIn('progress stops', summary)
 
+    def test_hang_hint_only_for_a_job_that_ended_badly(self):
+        clean = self.tmp / 'clean.log'
+        clean.write_text('AIM344 replica check: step=19; 16/16 checksums agree over the last 20 steps.\n')
+        summary, _ = self.collect('--logs', str(clean))
+        self.assertNotIn('## Pattern', summary)
+        summary, _ = self.collect('--logs', str(self.tmp / 'missing.log'))
+        self.assertNotIn('## Pattern', summary)
+
+    def test_timed_repeats_collapse_and_are_all_counted(self):
+        log = self.tmp / 'retry.log'
+        lines = [f'2026-11-30T21:22:{s:02d}Z ckpt: [Errno 28] No space left on device' for s in range(20)]
+        lines.insert(10, '2026-11-30T21:22:09.5Z worker: RuntimeError: other failure')
+        lines += [f'2026-11-30T21:23:{s:02d}Z rank: RuntimeError: late {s}' for s in range(20)]
+        lines += ['2026-11-30T21:24:00Z ckpt: [Errno 28] No space left on device'] * 3
+        log.write_text('\n'.join(lines) + '\n')
+        summary, _ = self.collect('--logs', str(log))
+        rows = [l for l in summary.splitlines() if l.startswith('| 2026')]
+        self.assertIn('(and 22 more)', rows[0])  # 20 + 3 identical lines, whatever their time
+        self.assertEqual(sum('No space left' in r for r in rows), 1)
+
+    def test_replica_patterns_do_not_match_ordinary_lines(self):
+        log = self.tmp / 'ordinary.log'
+        log.write_text('dtype differs from the other input\nrsync: checksum file differs\n'
+                       'the run differed on 3 of 8 nodes\n')
+        _, data = self.collect('--logs', str(log))
+        self.assertNotIn('numeric', data['counts'])
+        log.write_text('RESULT: MISMATCH; compare outliers with a third replica before deciding which is wrong\n')
+        _, data = self.collect('--logs', str(log))
+        self.assertEqual(data['counts'].get('numeric'), 1)
+
+    def test_scontrol_times_of_a_running_or_pending_job(self):
+        bin_dir = self.tmp / 'bin'
+        bin_dir.mkdir()
+        write_stub(bin_dir, 'sacct', 'exit 1')
+        env = {'PATH': f'{bin_dir}:{Path(sys.executable).parent}:/usr/bin:/bin', 'CALLS': str(self.tmp / 'c'),
+               'HOME': str(self.tmp)}
+        for state, start, end in (('RUNNING', '2026-11-30T20:52:00', None), ('PENDING', None, None),
+                                  ('FAILED', '2026-11-30T20:52:00', '2026-11-30T21:00:00')):
+            write_stub(bin_dir, 'scontrol', f'case "$*" in "show job"*) echo "JobId=9 JobState={state} ExitCode=0:0 '
+                                            'StartTime=2026-11-30T20:52:00 EndTime=2026-11-30T21:00:00" ;; *) exit 1 ;; esac')
+            _, data = self.collect('--job', '9', env=env)
+            self.assertEqual((data['job'].get('start'), data['job'].get('end')), (start, end), state)
+
     def test_benign_lines_are_not_errors(self):
         log = self.tmp / 'ok.log'
         log.write_text('AIM344 replica check: step=19; 16/16 checksums agree; 0 mismatches.\n'
