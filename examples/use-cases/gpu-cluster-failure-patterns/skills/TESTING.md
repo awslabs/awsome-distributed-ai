@@ -323,7 +323,7 @@ permission when you delete the stack.
    first=$(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n1)
    # The node's address, not its Slurm name: node names such as gpu-1 need not resolve in DNS
    export MASTER_ADDR=$(scontrol show node "$first" -o | tr ' ' '\n' | sed -n 's/^NodeAddr=//p') MASTER_PORT=29500
-   srun --ntasks-per-node="$GPUS_PER_NODE" --cpus-per-task="$CPUS_PER_RANK" \
+   srun --nodes=2 --ntasks=$((2 * GPUS_PER_NODE)) --ntasks-per-node="$GPUS_PER_NODE" --cpus-per-task="$CPUS_PER_RANK" \
      --container-image="$TORCH_IMAGE" --container-mounts="$PWD:$PWD" --container-workdir="$PWD" \
      python3 gpu-replica-hash-check/scripts/replica_hash.py
    ```

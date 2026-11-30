@@ -38,7 +38,10 @@ all ranks and each node's findings. Fetch only what it lacks.
    first=$(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n1)
    # The node's address, not its Slurm name: node names such as gpu-1 need not resolve in DNS
    export MASTER_ADDR=$(scontrol show node "$first" -o | tr ' ' '\n' | sed -n 's/^NodeAddr=//p') MASTER_PORT=29500
-   srun --ntasks-per-node=<gpus-per-node> python3 scripts/replica_hash.py
+   # give the total task count: inside an allocation of one task per node, a step that
+   # asks only for --ntasks-per-node silently runs one rank per node
+   srun --nodes=<N> --ntasks=<N x gpus-per-node> --ntasks-per-node=<gpus-per-node> \
+     python3 scripts/replica_hash.py
    # or torchrun on each node
    torchrun --nnodes=<N> --nproc-per-node=<gpus-per-node> \
      --rdzv-backend=c10d --rdzv-endpoint=<host>:29500 scripts/replica_hash.py
@@ -46,6 +49,10 @@ all ranks and each node's findings. Fetch only what it lacks.
 
    If PyTorch runs in a container (Pyxis/Enroot), add the job's usual
    `--container-image` and mount the script's directory.
+
+   Check the `world=` line and the `checked` line: every GPU of every node
+   should be a rank. The script warns when it covered fewer GPUs than the
+   nodes have.
 
    Every rank builds the same input from a fixed seed on the CPU, multiplies
    it on its GPU with TF32 disabled, fingerprints the result's bits on the GPU
