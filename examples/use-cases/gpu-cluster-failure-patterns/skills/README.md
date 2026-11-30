@@ -7,7 +7,8 @@ session AIM344, *GPU cluster failure patterns on AWS: observe, diagnose,
 recover*, together with its production support-case cards.
 
 Each skill is a folder with a `SKILL.md` in the open
-[Agent Skills](https://agentskills.io) format, so the same files work in
+[Agent Skills](https://agentskills.io) format, so they work with any agent
+that reads that format. They were tested with
 [Claude Code](https://docs.claude.com/en/docs/claude-code/skills),
 [OpenCode](https://opencode.ai/docs/skills/) and
 [Kiro](https://kiro.dev/docs/skills/). You don't call a skill by name: the
@@ -15,9 +16,10 @@ agent loads one when what you describe matches it.
 
 ## Quick start
 
-You need `git`, `bash`, Python 3.8 or later, and one of the three agents with
-model access. This downloads only this folder, under 1 MB, and installs the
-skills for every agent, user-wide:
+You need `git`, `bash`, Python 3.8 or later, and an agent that reads the
+`SKILL.md` format, with model access. This downloads only this folder, under
+1 MB, and installs the skills user-wide for Claude Code, OpenCode and Kiro
+(use `--dest <skills directory>` for another agent):
 
 ```bash
 GIT_LFS_SKIP_SMUDGE=1 git clone --depth 1 --filter=blob:none --sparse \
@@ -64,18 +66,20 @@ nodes unless you mean to.
 Run `install.sh` from this folder:
 
 ```bash
-./install.sh                                  # every agent, user-wide (default)
-./install.sh --agent kiro                     # one agent: claude, opencode or kiro
+./install.sh                                  # Claude Code, OpenCode and Kiro, user-wide (default)
+./install.sh --agent kiro                     # one of them: claude, opencode or kiro
+./install.sh --dest ~/.my-agent/skills        # any agent that reads SKILL.md, by its skills directory
 ./install.sh --scope project --project-dir ~/my-training-repo   # one project only
 ./install.sh --link                           # symlink instead of copy
-./install.sh --uninstall                      # remove these skills again
+./install.sh --uninstall                      # remove these skills again (only unchanged copies and links)
 ```
 
 `--scope project` puts the skills in the project's `.claude/skills/`,
 `.opencode/skills/` or `.kiro/skills/`. Commit that folder to share the
 skills with everyone who works in the repository.
 
-To copy the folders yourself, put the six `gpu-*` folders here:
+To copy the folders yourself, put the six `gpu-*` folders in your agent's
+skills directory. For the three tested agents:
 
 | Agent | Project | User-wide |
 |---|---|---|
@@ -219,9 +223,10 @@ If you can install an agent CLI on the login node and sign it in to your
 model provider, it can read job logs directly:
 
 ```bash
-# on the login node, in a working directory such as ~/incidents
-./install.sh --scope project --project-dir ~/incidents --agent claude
-cd ~/incidents && claude      # or: opencode / kiro-cli chat
+# on the login node, after the Quick start clone there
+bash ~/aim344-skills/examples/use-cases/gpu-cluster-failure-patterns/skills/install.sh \
+  --scope project --project-dir ~/incidents --agent claude
+cd ~/incidents && claude      # or your agent's command, e.g. opencode / kiro-cli chat
 ```
 
 The same rules apply: run it as a user without `sudo` on every node, and
@@ -264,7 +269,7 @@ and record again after any change to the image, drivers or NCCL.
 | The skill doesn't load | Start a new session. Skills load when a session starts |
 | Still doesn't load | Check the folder is `<skills dir>/gpu-job-triage/SKILL.md`, not one level deeper. In OpenCode, `opencode debug skill` lists what it found |
 | Kiro custom agent ignores the skills | Add `skill://.kiro/skills/*/SKILL.md` or `skill://~/.kiro/skills/*/SKILL.md` to the agent's `resources` |
-| `install.sh` says `skip` | A skill of that name exists. Use `--force` to replace it |
+| `install.sh` says `skip` | A skill of that name exists (or, on uninstall, differs from this folder). Use `--force` to replace or remove it |
 | A script says the kernel log is `UNREADABLE` | Rerun with `--sudo` if you're allowed to. The result stays "undecided", not "clean", until then |
 | `efa_counters.py` finds no counters | It runs on a GPU node with EFA, not on the login node |
 
@@ -297,19 +302,11 @@ GPU pair. Run the tests that need no GPU with:
 python3 -m unittest discover -s tests
 ```
 
-### Keeping the case cards in sync
+### Case cards
 
-The case cards in each skill's `references/` are copies of the workshop's
-`static/aim344-case-cards.md`. After that file changes, copy them again from
-a checkout of the workshop content:
-
-```bash
-python3 tools/sync-case-cards.py <workshop>/static/aim344-case-cards.md \
-  --xid-log <workshop>/static/aim344-xid-incident-log.md
-```
-
-The script fails if a card was added, renamed or removed, so update its
-`CARDS` mapping to say which skill carries the card.
+The case cards in each skill's `references/` come from the AIM344 workshop
+content, which is not in this repository. Here, the `references/` files are
+the source: edit them in place.
 
 ## Related
 

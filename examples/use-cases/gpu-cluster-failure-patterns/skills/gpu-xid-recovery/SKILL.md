@@ -1,6 +1,6 @@
 ---
 name: gpu-xid-recovery
-description: Decide whether a GPU training failure is a device or an application problem and which restart it needs. Reads NVRM Xid lines from the kernel log, matches their PCI address to the failed rank's GPU, reads nvidia-smi gpu_recovery_action (None, Reset, Reboot, N/A), and applies a restart decision table. Use when a CUDA error (device-side assert, illegal memory access, ECC, "GPU has fallen off the bus") appears before any timeout, when dmesg shows an Xid, or when a GPU is missing after boot.
+description: Decide whether a GPU training failure is a device or an application problem and which restart it needs. Reads NVRM Xid lines from the kernel log, matches their PCI address to the failed rank's GPU, reads nvidia-smi gpu_recovery_action (None, Reset, Reboot, Drain and Reset, Drain P2P, Bus Reset, System Reboot and others), and applies a restart decision table. Use when a CUDA error (device-side assert, illegal memory access, ECC, "GPU has fallen off the bus") appears before any timeout, when dmesg shows an Xid, or when a GPU is missing after boot.
 license: MIT-0
 compatibility: NVIDIA data-center GPUs on Linux; gpu_recovery_action needs nvidia-smi v570 or later. Python 3.8+ for the bundled script.
 metadata:
@@ -56,10 +56,18 @@ all ranks and each node's findings. Fetch only what it lacks.
 | Application only | Records show an application fault, old processes ended, every expected GPU reads `None`, no other device finding | Correct the code or input that failed, then start fresh processes from a trusted checkpoint |
 | GPU reset | Field reads `Reset` | End every process on the GPUs to reset |
 | Reboot | Field reads `Reboot` | An OS reboot is enough |
+| Drain, then reset | Field reads `Drain and Reset` | Schedule no new work on the GPU. Jobs it does not affect may finish or reach a checkpoint; then reset the GPU |
+| Drain peer-to-peer | Field reads `Drain P2P` | Schedule no new work and end the processes that use peer-to-peer traffic, then read the field again. If it still reads `Drain P2P`, reset the GPU |
+| Bus reset | Field reads `Bus Reset` | End every process on the GPU, then reset it with a bus reset |
+| System reboot | Field reads `System Reboot` | Reboot the system to restore the platform to a consistent state |
+| Other value | Any other value, such as `Recover IMEX Domain` | Keep the job stopped and ask the cluster's operator |
 | Not yet | Field reads `N/A` or the query fails, neither of which is `None` | Keep the job stopped and let other evidence, such as a missing GPU, decide the recovery |
 
-The field's eight values are listed in the
-[nvidia-smi documentation](https://docs.nvidia.com/deploy/nvidia-smi/index.html), v620.
+The rows follow the descriptions of the field's eight values in the
+[nvidia-smi documentation](https://docs.nvidia.com/deploy/nvidia-smi/index.html), v620,
+which lists `Recover IMEX Domain` without a description. `Drain and Reset`
+differs from `Reset`: other work on the GPU may finish first, which matters
+on a shared node.
 
 ## Platform notes
 

@@ -10,20 +10,28 @@ Writes into --out (default evidence-<job or time>/):
 
   summary.md       read this first: job state, transport lines, the earliest errors across all
                    ranks sorted by time, timeouts per rank, node findings, and what was not collected
-  findings.json    every matched line with category, time, rank, file and line number
+  findings.json    matched lines with category, time, rank, file and line number: per category,
+                   the earliest 200 by time and the first untimed line of each file. Counts and the
+                   ranks that printed a timeout are computed from every line, not from this list
   job/             sacct and scontrol output (with --job)
-  logs/            copies of the logs that were read (files over --max-copy-mb are referenced)
-  nodes/<host>.json  node state (with --nodes-via): boot ID, kernel-log lines of interest,
+  logs/            copies of the logs that were read, under their path relative to the logs'
+                   common folder (files over --max-copy-mb are referenced, not copied)
+  nodes/<host>.json  node state (with --nodes-via): boot time, kernel-log lines of interest of the
+                   current boot and, if the node rebooted after --since, of the previous boot,
                    GPU recovery actions, compute processes, EFA byte counters, full file systems
 
 --nodes-via ssh runs this script on each node with `ssh <node> python3 - --node-mode`;
 --nodes-via srun uses `srun --overlap --jobid <job>` and needs the job to be still running.
-Both only read. --sudo reads the kernel log through `sudo -n`. Times without a zone are taken as
-UTC. Nothing is restarted, drained, cancelled or reset.
+Both only read. --sudo reads the kernel log through `sudo -n`. Log times without a zone are taken
+as UTC. --since, and the job start from sacct that it defaults to, are read in each node's local
+time unless they carry a zone, as Slurm prints job times in local time.
+journalctl -k and dmesg see only the current boot, so a node that booted after --since also has
+its previous boot read, or is reported undecided. Nothing is restarted, drained, cancelled or reset.
 """
 import argparse
 import datetime as dt
 import glob
+import heapq
 import json
 import os
 from pathlib import Path
@@ -131,6 +139,71 @@ def rank_of(line):
 
 # ---------- node mode: runs on a GPU node, prints JSON ----------
 
+def boot_time():
+    try:
+        for line in Path('/proc/stat').read_text().splitlines():
+            if line.startswith('btime '):
+                return dt.datetime.fromtimestamp(int(line.split()[1]), UTC)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def parse_since(since):
+    """Read --since as a UTC time. A time with a zone (+hh:mm, Z or a trailing " UTC") keeps it;
+    a time without one is in this node's local time, as Slurm prints job times. None if unreadable."""
+    if not since:
+        return None
+    text, utc = since.strip(), False
+    if text.upper().endswith(" UTC"):
+        text, utc = text[:-4].strip(), True
+    elif text.endswith("Z"):
+        text, utc = text[:-1], True
+    try:
+        value = dt.datetime.fromisoformat(text.replace(" ", "T"))
+    except ValueError:
+        return None
+    if utc:
+        return value.replace(tzinfo=UTC) if value.tzinfo is None else None
+    return (value if value.tzinfo else value.astimezone()).astimezone(UTC)
+
+
+def journal_since(since):
+    """The --since value for journalctl: an explicit UTC time if readable, else as given (journalctl
+    also understands forms such as "yesterday")."""
+    parsed = parse_since(since)
+    return f"{parsed:%Y-%m-%d %H:%M:%S} UTC" if parsed else since
+
+
+def reboot_check(boot, since):
+    """(rebooted, note): note is None when the check ran, else why its result is undecided."""
+    if not since:
+        return False, ("not checked: no --since (job start) given, so only the current boot was read; "
+                       "Xid history before this boot is undecided")
+    parsed = parse_since(since)
+    if parsed is None:
+        return False, f"undecided: --since {since!r} not understood, so a reboot after it cannot be ruled out"
+    if boot is None:
+        return False, "undecided: boot time unknown, so a reboot after --since cannot be ruled out"
+    return boot > parsed, None
+
+
+def read_kernel(prefix, since, previous_boot=False):
+    journal = prefix + ['journalctl', '-k', '--utc', '--no-pager', '-o', 'short-iso-precise']
+    if previous_boot:
+        journal += ['-b', '-1']
+    if since:
+        journal += ['--since', journal_since(since)]
+    # dmesg holds only the running kernel's buffer, so it cannot stand in for the previous boot.
+    for cmd in ([journal] if previous_boot else [journal, prefix + ['dmesg', '-T']]):
+        rc, out, _ = run(cmd)
+        if rc == 0 and out.strip():
+            return {'source': ' '.join(cmd), 'lines': [l for l in out.splitlines() if KERNEL_INTEREST.search(l)]}
+    if previous_boot:
+        return {'source': None, 'error': 'previous boot not readable in the journal; Xid history before '
+                                         'the reboot is undecided, not clean'}
+    return {'source': None, 'error': 'kernel log unreadable (try --sudo); undecided, not clean'}
+
 def node_state(since, use_sudo):
     prefix = ['sudo', '-n'] if use_sudo else []
     state = {'host': socket.gethostname(), 'collected_utc': dt.datetime.now(UTC).isoformat()}
@@ -139,16 +212,16 @@ def node_state(since, use_sudo):
         state['uptime_s'] = float(Path('/proc/uptime').read_text().split()[0])
     except OSError:
         pass
-    journal = prefix + ['journalctl', '-k', '--utc', '--no-pager', '-o', 'short-iso-precise']
-    if since:
-        journal += ['--since', since]
-    kernel = None
-    for cmd in (journal, prefix + ['dmesg', '-T']):
-        rc, out, _ = run(cmd)
-        if rc == 0 and out.strip():
-            kernel = {'source': ' '.join(cmd), 'lines': [l for l in out.splitlines() if KERNEL_INTEREST.search(l)]}
-            break
-    state['kernel'] = kernel or {'source': None, 'error': 'kernel log unreadable (try --sudo); undecided, not clean'}
+    boot = boot_time()
+    state['boot_utc'] = boot.isoformat() if boot else None
+    rebooted, note = reboot_check(boot, since)
+    state['rebooted_after_since'] = rebooted
+    state['reboot_check'] = note
+    state['kernel'] = read_kernel(prefix, since)
+    # journalctl -k implies -b and dmesg reads the running kernel's buffer: both see only the
+    # current boot. After a reboot, the fault is in the previous boot.
+    if rebooted:
+        state['kernel_previous_boot'] = read_kernel(prefix, since, previous_boot=True)
 
     rc, out, err = run(['nvidia-smi', '--query-gpu=index,uuid,pci.bus_id,gpu_recovery_action', '--format=csv,noheader'])
     if rc != 0:
@@ -215,13 +288,18 @@ def slurm_job(job, out_dir, notes):
 
 
 def analyse(files, year):
-    findings, info = [], {k: {} for k in INFO_RES}
-    per_cat = {}
+    """Keep the earliest MAX_MATCHES_PER_CATEGORY timed findings of each category and the first untimed
+    one of each file; count every match and collect ranks from every line, so neither depends on
+    what was kept."""
+    info = {k: {} for k in INFO_RES}
+    per_cat, kept, untimed, other = {}, {}, {}, []
+    ranks = {'timeout': set(), 'seen': set()}
+    seq = 0
     for f in files:
         try:
             handle = open(f, errors='replace')
         except OSError as e:
-            findings.append({'category': 'unreadable', 'file': str(f), 'line': 0, 'text': str(e)})
+            other.append({'category': 'unreadable', 'file': str(f), 'line': 0, 'text': str(e)})
             continue
         with handle:
             last_time = None
@@ -239,18 +317,33 @@ def analyse(files, year):
                     if rx.search(line):
                         if name == 'numeric' and re.search(r'\b0 mismatches\b', line):
                             break
-                        count = per_cat.get(name, 0)
-                        per_cat[name] = count + 1
-                        if count < MAX_MATCHES_PER_CATEGORY:
-                            # An untimed line takes the time of the last timed line above it in the
-                            # same file, marked approximate.
-                            t = line_time or last_time
-                            findings.append({'category': name, 'time': t.isoformat() if t else None,
-                                             'time_approx': bool(t) and not line_time,
-                                             'rank': rank_of(line), 'file': str(f), 'line': n,
-                                             'text': line.strip()[:400]})
+                        per_cat[name] = per_cat.get(name, 0) + 1
+                        rank = rank_of(line)
+                        if rank is not None:
+                            ranks['seen'].add(rank)
+                            if name == 'nccl_timeout':
+                                ranks['timeout'].add(rank)
+                        # An untimed line takes the time of the last timed line above it in the
+                        # same file, marked approximate.
+                        t = line_time or last_time
+                        finding = {'category': name, 'time': t.isoformat() if t else None,
+                                   'time_approx': bool(t) and not line_time, 'rank': rank,
+                                   'file': str(f), 'line': n, 'text': line.strip()[:400]}
+                        if t is None:
+                            untimed.setdefault((str(f), name), finding)
+                        else:
+                            seq += 1
+                            heap = kept.setdefault(name, [])
+                            # A max-heap on time keeps the earliest matches of the category.
+                            item = (-t.timestamp(), -seq, finding)
+                            if len(heap) < MAX_MATCHES_PER_CATEGORY:
+                                heapq.heappush(heap, item)
+                            elif item > heap[0]:
+                                heapq.heapreplace(heap, item)
                         break
-    return findings, info, per_cat
+    findings = sorted((i[2] for heap in kept.values() for i in heap), key=lambda f: f['time'])
+    findings += list(untimed.values()) + other
+    return findings, info, per_cat, {k: sorted(v) for k, v in ranks.items()}
 
 
 def collect_nodes(hosts, via, job, since, use_sudo, out_dir, notes):
@@ -276,17 +369,25 @@ def collect_nodes(hosts, via, job, since, use_sudo, out_dir, notes):
 
 def node_summary(host, s):
     lines = [f'### {host}', '']
-    k = s.get('kernel', {})
-    if k.get('source'):
-        xids = [l for l in k['lines'] if 'Xid' in l]
-        lines.append(f'- Kernel log ({k["source"]}): {len(k["lines"])} line(s) of interest, {len(xids)} Xid')
-        for l in xids[:5]:
-            lines.append(f'  - {code(l.strip()[:300])}')
-        others = [l for l in k['lines'] if 'Xid' not in l]
-        for l in others[:5]:
-            lines.append(f'  - {code(l.strip()[:300])}')
-    else:
-        lines.append(f'- Kernel log: {k.get("error", "not collected")}')
+    boot = s.get('boot_utc') or 'unknown'
+    if s.get('rebooted_after_since'):
+        lines.append(f'- **Rebooted after the job started** (booted {boot}): the current boot cannot show the fault')
+    elif s.get('reboot_check'):
+        lines.append(f'- Reboot check {s["reboot_check"]}')
+    for label, key in (('Kernel log, current boot', 'kernel'), ('Kernel log, previous boot', 'kernel_previous_boot')):
+        if key not in s:
+            continue
+        k = s[key]
+        if k.get('source'):
+            xids = [l for l in k['lines'] if 'Xid' in l]
+            lines.append(f'- {label} ({k["source"]}; booted {boot if key == "kernel" else "before " + boot}): '
+                         f'{len(k["lines"])} line(s) of interest, {len(xids)} Xid')
+            for l in xids[:5]:
+                lines.append(f'  - {code(l.strip()[:300])}')
+            for l in [l for l in k['lines'] if 'Xid' not in l][:5]:
+                lines.append(f'  - {code(l.strip()[:300])}')
+        else:
+            lines.append(f'- {label}: {k.get("error", "not collected")}')
     if s.get('gpus') is None:
         lines.append(f'- GPUs: query FAILED ({s.get("gpu_error")}); treat as "Not yet", not "None"')
     else:
@@ -301,11 +402,11 @@ def node_summary(host, s):
     lines.append(f'- EFA devices with byte counters: {len(efa_devices)} {efa_devices}')
     for fs in s.get('full_filesystems', []):
         lines.append(f'- File system {fs["mount"]} is {fs["used_pct"]}% full')
-    lines.append(f'- Boot ID {s.get("boot_id", "?")}, up {int(s.get("uptime_s", 0)) // 3600} h')
+    lines.append(f'- Boot ID {s.get("boot_id", "?")}, booted {boot}')
     return lines + ['']
 
 
-def write_summary(out_dir, job_info, info, findings, per_cat, nodes, notes, missing_nodes):
+def write_summary(out_dir, job_info, info, findings, per_cat, ranks, names, nodes, notes, missing_nodes):
     s = ['# Evidence summary', '']
     if job_info:
         s += [f'Job {job_info.get("job_id")}: state {job_info.get("state", "?")}, exit {job_info.get("exitcode", "?")}, '
@@ -327,7 +428,7 @@ def write_summary(out_dir, job_info, info, findings, per_cat, nodes, notes, miss
         for f in timed[:15]:
             text = f['text'].replace('|', '\\|')[:200]
             s.append(f'| {"~" if f.get("time_approx") else ""}{f["time"]} | {f["category"]} | {f["rank"] if f["rank"] is not None else ""} | '
-                     f'{Path(f["file"]).name}:{f["line"]} | {code(text)} |')
+                     f'{names.get(f["file"], f["file"])}:{f["line"]} | {code(text)} |')
     else:
         s.append('No error line carries a time stamp, so the order across files is undecided.')
     untimed = [f for f in findings if not f.get('time') and f['category'] != 'unreadable']
@@ -338,17 +439,20 @@ def write_summary(out_dir, job_info, info, findings, per_cat, nodes, notes, miss
             if f['file'] in seen:
                 continue
             seen.add(f['file'])
-            s.append(f'- {Path(f["file"]).name}:{f["line"]} [{f["category"]}] {code(f["text"][:200])}')
+            s.append(f'- {names.get(f["file"], f["file"])}:{f["line"]} [{f["category"]}] {code(f["text"][:200])}')
     s += ['', '## Counts by category', '']
     s += [f'- {name}: {count}' for name, count in sorted(per_cat.items(), key=lambda kv: -kv[1])] or ['- none']
-    timeout_ranks = sorted({f['rank'] for f in findings if f['category'] == 'nccl_timeout' and f['rank'] is not None})
-    seen_ranks = sorted({f['rank'] for f in findings if f['rank'] is not None})
+    timeout_ranks, seen_ranks = ranks['timeout'], ranks['seen']
     if timeout_ranks:
         s += ['', '## Collective timeouts', '',
               f'- Ranks that printed a timeout: {timeout_ranks}']
         if world:
             silent = sorted(set(range(int(world))) - set(timeout_ranks))
-            s.append(f'- Ranks that printed none: {silent}. Read their last lines and stacks first.')
+            if silent:
+                s.append(f'- Ranks that printed none: {silent}. Read their last lines and stacks first.')
+            else:
+                s.append(f'- Every rank of world size {world} printed a timeout: read the collective each '
+                         'waited in, then each node\'s kernel log.')
         else:
             s.append(f'- Ranks seen in error lines: {seen_ranks}. World size unknown, so silent ranks are undecided.')
     s += ['', '## Nodes', '']
@@ -407,13 +511,20 @@ def main():
         year = int(job_info['start'][:4])
     year = year or dt.datetime.now(UTC).year
 
+    # Name each log by its path relative to the logs' common folder, so that per-rank logs with the
+    # same file name (<host>/stdout.log) neither overwrite each other nor look alike in the summary.
+    absolute = [os.path.abspath(f) for f in files]
+    common = os.path.commonpath([os.path.dirname(a) for a in absolute]) if absolute else ''
+    names = {f: os.path.relpath(a, common) for f, a in zip(files, absolute)}
     for f in files:
         size_mb = os.path.getsize(f) / 2**20
         if size_mb <= args.max_copy_mb:
-            shutil.copyfile(f, out_dir / 'logs' / Path(f).name)
+            target = out_dir / 'logs' / names[f]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(f, target)
         else:
             notes.append(f'{f} is {size_mb:.0f} MB; analysed in place, not copied')
-    findings, info, per_cat = analyse(files, year)
+    findings, info, per_cat, ranks = analyse(files, year)
 
     nodes, missing = {}, []
     if args.nodes_via != 'none':
@@ -430,9 +541,11 @@ def main():
         notes.append(f'node state not collected for {hosts}; rerun with --nodes-via ssh or srun if allowed')
 
     (out_dir / 'findings.json').write_text(json.dumps(
-        {'job': job_info, 'files': files, 'info': info, 'counts': per_cat, 'findings': findings,
+        {'job': job_info, 'files': files, 'info': info, 'counts': per_cat, 'ranks': ranks,
+         'findings_bound': f'earliest {MAX_MATCHES_PER_CATEGORY} per category by time, plus the first '
+                           'untimed line of each file and category', 'findings': findings,
          'notes': notes}, indent=2) + '\n')
-    write_summary(out_dir, job_info, info, findings, per_cat, nodes, notes, missing)
+    write_summary(out_dir, job_info, info, findings, per_cat, ranks, names, nodes, notes, missing)
     print(f'wrote {out_dir}/summary.md ({len(findings)} finding(s) from {len(files)} file(s))')
     return 0
 

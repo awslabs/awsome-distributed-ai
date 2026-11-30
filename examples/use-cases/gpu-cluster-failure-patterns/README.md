@@ -18,7 +18,7 @@ The lab assumes that you own the cluster for the session: one login node and two
 | `setup-node.sh`, `prejob-prolog.sh`, `profile.sh` | Node preparation, the pre-job health check and the login profile |
 | `efa-counters.py`, `efa-bytes.py`, `summarize.py`, `inventory.sh` | Measurements and summaries |
 | `Dockerfile`, `requirements.txt`, `pins.env` | The two container images and their pins |
-| `skills/` | Agent skills that carry the session's runbook into Claude Code, OpenCode and Kiro; see [skills/README.md](skills/README.md) |
+| `skills/` | Agent skills that carry the session's runbook into any agent that reads the `SKILL.md` format (tested with Claude Code, OpenCode and Kiro); see [skills/README.md](skills/README.md) |
 
 ## Set up
 
@@ -90,7 +90,7 @@ After the reboot, run Checks 2 and 6 on the node (`bash lab.sh collect 2`, `bash
 
 ## Agent skills
 
-[skills/](skills) packages the session's take-home runbook and support-case cards as six agent skills in the `SKILL.md` format, for Claude Code, OpenCode and Kiro. Install them with `bash skills/install.sh`. [skills/TESTING.md](skills/TESTING.md) describes how they are tested, including an end-to-end run of the six incidents of this lab.
+[skills/](skills) packages the session's take-home runbook and support-case cards as six agent skills in the `SKILL.md` format, for any agent that reads it (tested with Claude Code, OpenCode and Kiro). Install them with `bash skills/install.sh`. [skills/TESTING.md](skills/TESTING.md) describes how they are tested, including an end-to-end run of the six incidents of this lab.
 
 ## Tests
 

@@ -2,7 +2,7 @@
 name: gpu-job-triage
 description: Entry point for a distributed GPU training job (PyTorch, NCCL, EFA, Slurm or Kubernetes) that is slow, has stopped, hangs with no output, crashed with a CUDA or Xid error, or produced a result the user doubts. Maps the symptom to the first evidence to read and to the specialised skill to load next (gpu-collective-timeout, gpu-nccl-efa-baseline, gpu-xid-recovery, gpu-replica-hash-check, gpu-stop-cost). Gathers the evidence of a job (logs of all ranks, earliest error, node state) into one folder with a bundled read-only script. Use before restarting, rebooting or replacing anything.
 license: MIT-0
-compatibility: Linux GPU clusters with NVIDIA GPUs; works with any agent that reads SKILL.md (Claude Code, OpenCode, Kiro).
+compatibility: Linux GPU clusters with NVIDIA GPUs; works with any agent that reads the SKILL.md format.
 metadata:
   source: "AWS re:Invent 2026 AIM344 - GPU cluster failure patterns on AWS: observe, diagnose, recover"
   revision: "2026-11-22"

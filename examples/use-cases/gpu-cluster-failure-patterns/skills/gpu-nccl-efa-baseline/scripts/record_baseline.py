@@ -33,7 +33,9 @@ import sys
 import time
 
 SCHEMA = 1
-RANK_ROW = re.compile(r'^\s*(\d+)\s+(\d+)\s+(\w+)\s+(\w+)\s+(-?\d+)\s+'
+# An optional task prefix (`0:` from srun -l) may precede every line.
+TASK_PREFIX = r'^\s*(?:\d+:\s*)?'
+RANK_ROW = re.compile(TASK_PREFIX + r'(\d+)\s+(\d+)\s+(\w+)\s+(\w+)\s+(-?\d+)\s+'
                       r'([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+(\S+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+(\S+)\s*$')
 
 
@@ -93,7 +95,7 @@ def efa_delta(pair):
 
 
 def parse_healthcheck(text):
-    lines = [l.strip() for l in text.splitlines() if re.match(r'\s*\[(PASS|WARN|FAIL|SKIP)\]', l)]
+    lines = [l.strip() for l in text.splitlines() if re.match(TASK_PREFIX + r'\[(PASS|WARN|FAIL|SKIP)\]', l)]
     return {'lines': lines, 'fail': sum('[FAIL]' in l for l in lines), 'warn': sum('[WARN]' in l for l in lines)}
 
 
@@ -119,6 +121,8 @@ def record(args):
         data['efa'] = dict(efa_delta(pair) for pair in args.efa)
     if args.healthcheck:
         data['healthcheck'] = parse_healthcheck(args.healthcheck.read_text(errors='replace'))
+        if not data['healthcheck']['lines']:
+            raise SystemExit(f'{args.healthcheck}: no [PASS], [WARN], [FAIL] or [SKIP] line found')
     out = Path(args.out)
     out.with_suffix('.json').write_text(json.dumps(data, indent=2) + '\n')
     out.with_suffix('.md').write_text(render_md(data))
