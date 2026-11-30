@@ -35,7 +35,9 @@ all ranks and each node's findings. Fetch only what it lacks.
 
    ```bash
    # Slurm, one task per GPU, inside an allocation
-   export MASTER_ADDR=$(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n1) MASTER_PORT=29500
+   first=$(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n1)
+   # The node's address, not its Slurm name: node names such as gpu-1 need not resolve in DNS
+   export MASTER_ADDR=$(scontrol show node "$first" -o | tr ' ' '\n' | sed -n 's/^NodeAddr=//p') MASTER_PORT=29500
    srun --ntasks-per-node=<gpus-per-node> python3 scripts/replica_hash.py
    # or torchrun on each node
    torchrun --nnodes=<N> --nproc-per-node=<gpus-per-node> \
@@ -46,8 +48,9 @@ all ranks and each node's findings. Fetch only what it lacks.
    `--container-image` and mount the script's directory.
 
    Every rank builds the same input from a fixed seed on the CPU, multiplies
-   it on its GPU with TF32 disabled, hashes the result's bytes and
-   all-gathers `(rank, host, GPU UUID, hash)`. Rank 0 prints the groups and
+   it on its GPU with TF32 disabled, fingerprints the result's bits on the GPU
+   (bit-exact, PyTorch only, no NumPy) and all-gathers
+   `(rank, host, GPU UUID, fingerprint)`. Rank 0 prints the groups and
    exits non-zero if they differ. Options: `--size`, `--iters`, `--dtype`.
 2. If hashes differ, record each rank's host and GPU UUID (and training step,
    if checking during training). Two results that disagree do **not** show

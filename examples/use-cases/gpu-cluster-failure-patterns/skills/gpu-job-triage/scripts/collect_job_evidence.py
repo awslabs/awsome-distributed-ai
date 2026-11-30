@@ -345,6 +345,12 @@ def slurm_job(job, out_dir, notes):
         m = re.search(r'\bNodeList=(\S+)', sc)
         if m and m.group(1) != '(null)':
             info['nodelist'] = m.group(1)
+        # Clusters without Slurm accounting (AWS PCS by default) have no sacct record: take the
+        # state and times from scontrol, so the job start still reaches the reboot check.
+        for key, field in (('state', 'JobState'), ('exitcode', 'ExitCode'), ('start', 'StartTime'), ('end', 'EndTime')):
+            m = re.search(rf'\b{field}=(\S+)', sc)
+            if m and not info.get(key) and m.group(1) not in ('Unknown', 'None', '(null)'):
+                info[key] = m.group(1)
     else:
         notes.append('scontrol show job failed (the job may have left slurmctld memory); pass its logs with --logs')
     nodelist = info.get('nodelist')

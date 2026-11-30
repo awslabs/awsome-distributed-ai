@@ -320,7 +320,9 @@ permission when you delete the stack.
    python3 gpu-nccl-efa-baseline/scripts/efa_counters.py diff before.json after.json
    python3 gpu-xid-recovery/scripts/collect_gpu_evidence.py --sudo --since "<job start>"   # on gpu-1
    # inside the allocation; the lab's PyTorch is in its container image
-   export MASTER_ADDR=$(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n1) MASTER_PORT=29500
+   first=$(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n1)
+   # The node's address, not its Slurm name: node names such as gpu-1 need not resolve in DNS
+   export MASTER_ADDR=$(scontrol show node "$first" -o | tr ' ' '\n' | sed -n 's/^NodeAddr=//p') MASTER_PORT=29500
    srun --ntasks-per-node="$GPUS_PER_NODE" --cpus-per-task="$CPUS_PER_RANK" \
      --container-image="$TORCH_IMAGE" --container-mounts="$PWD:$PWD" --container-workdir="$PWD" \
      python3 gpu-replica-hash-check/scripts/replica_hash.py

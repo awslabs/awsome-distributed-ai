@@ -648,6 +648,24 @@ class JobEvidenceTests(unittest.TestCase):
         lines = '\n'.join(module.node_summary('gpu-1', module.node_state('2026-11-05 13:40:00 UTC', False)))
         self.assertIn('Reboot check undecided: boot time unknown', lines)
 
+    def test_job_start_from_scontrol_without_accounting(self):
+        """AWS PCS runs without Slurm accounting: sacct fails, and scontrol gives the start time."""
+        bin_dir = self.tmp / 'bin'
+        bin_dir.mkdir()
+        calls = self.tmp / 'calls.log'
+        calls.touch()
+        write_stub(bin_dir, 'sacct', 'echo "sacct: error: Slurm accounting storage is disabled" >&2; exit 1')
+        write_stub(bin_dir, 'scontrol', 'case "$*" in "show job"*) echo "JobId=9 JobState=RUNNING ExitCode=0:0 '
+                                        'StartTime=2026-11-30T20:52:00 EndTime=Unknown NodeList=gpu-[1-2]" ;; '
+                                        '"show hostnames"*) printf "gpu-1\\n" ;; *) exit 1 ;; esac')
+        write_stub(bin_dir, 'ssh', 'echo "$@" >> "$CALLS.ssh"; exit 255')
+        env = {'PATH': f'{bin_dir}:{Path(sys.executable).parent}:/usr/bin:/bin', 'CALLS': str(calls),
+               'HOME': str(self.tmp)}
+        summary, data = self.collect('--job', '9', '--nodes-via', 'ssh', env=env)
+        self.assertIn('Job 9: state RUNNING, exit 0:0, start 2026-11-30T20:52:00', summary)
+        self.assertEqual(data['job']['start'], '2026-11-30T20:52:00')
+        self.assertIn('--since', (self.tmp / 'calls.log.ssh').read_text())
+
     def test_group_world_size_does_not_hide_a_silent_rank(self):
         logs = self.tmp / 'ranks'
         logs.mkdir()

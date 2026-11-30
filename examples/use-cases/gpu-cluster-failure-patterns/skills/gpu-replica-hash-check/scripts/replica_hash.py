@@ -4,23 +4,41 @@
 """Compare bit-exact replicas of one fixed matrix product across all ranks.
 
 Launch one process per GPU with torchrun (RANK/WORLD_SIZE/LOCAL_RANK) or
-srun (SLURM_PROCID/SLURM_NTASKS/SLURM_LOCALID; also set MASTER_ADDR and
+srun (SLURM_PROCID/SLURM_NTASKS/SLURM_LOCALID; also set MASTER_ADDR, to the first
+node's address (NodeAddr in `scontrol show node`; Slurm node names need not resolve), and
 MASTER_PORT). Every rank builds the same input on the CPU from a fixed seed,
-multiplies it on its own GPU, hashes the result's bytes and all-gathers the
-hashes. Rank 0 prints the groups. Exit code: 0 all match, 1 mismatch.
+multiplies it on its own GPU, fingerprints the result's bits on the GPU and
+all-gathers the fingerprints. It needs only PyTorch: no NumPy, which many
+training containers leave out. Rank 0 prints the groups. Exit code: 0 all match, 1 mismatch.
 
 Hashes are comparable only between GPUs of the same model running the same
 PyTorch, CUDA and cuBLAS versions.
 """
 import argparse
 import collections
-import hashlib
 import os
 import socket
 import sys
 
 import torch
 import torch.distributed as dist
+
+
+def fingerprint(t):
+    """Bit-exact fingerprint of a tensor, computed on its device.
+
+    The result's words (int32 for 4-byte types, int16 for 2-byte types) are summed
+    twice as int64: weighted by an odd number per position, and unweighted. Integer
+    addition gives the same total in any reduction order, and an odd weight turns a
+    flipped bit into a nonzero change of the weighted sum, so any single-bit
+    difference changes the fingerprint.
+    """
+    flat = t.contiguous().view(-1)
+    words = flat.view(torch.int32 if flat.element_size() == 4 else torch.int16).to(torch.int64)
+    weights = torch.arange(words.numel(), device=words.device, dtype=torch.int64) * 2 + 1
+    weighted = int((words * weights).sum().item()) & 0xFFFFFFFFFFFFFFFF
+    plain = int(words.sum().item()) & 0xFFFFFFFF
+    return f'{weighted:016x}{plain:08x}'
 
 
 def env(*names, default=None):
@@ -62,7 +80,7 @@ def main():
         c = c / c.abs().amax().clamp_min(1e-30)  # keep values finite
     torch.cuda.synchronize()
 
-    digest = hashlib.sha256(c.contiguous().view(torch.uint8).cpu().numpy().tobytes()).hexdigest()[:16]
+    digest = fingerprint(c)
     props = torch.cuda.get_device_properties(local_rank)
     uuid = str(getattr(props, "uuid", "unknown"))
     nonfinite = int((~torch.isfinite(c)).sum().item())
