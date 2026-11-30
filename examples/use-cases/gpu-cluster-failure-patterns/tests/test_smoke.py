@@ -1,11 +1,13 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: MIT-0
 """Smoke tests that need no GPU: syntax, and job.sh's six incidents against stub Slurm commands."""
+import json
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -29,6 +31,21 @@ case "$*" in
   "show node"*) echo 'NodeName=gpu-1 NodeAddr=10.0.0.1' ;;
 esac
 '''
+
+
+def efa_counters(device, **bytes_by_counter):
+    """One device's part of a node's deltas_bytes, keyed by sysfs path as efa-counters.py records it."""
+    return {f'/sys/class/infiniband/{device}/ports/1/hw_counters/{name}': value
+            for name, value in bytes_by_counter.items()}
+
+
+def write_counters_log(path, *nodes):
+    """One JSON line per node, as run_sweep saves the output of efa-counters.py delta."""
+    Path(path).write_text(''.join(json.dumps(node) + '\n' for node in nodes))
+
+
+def efa_bytes(sweep_log):
+    return subprocess.run([sys.executable, str(LAB / 'efa-bytes.py'), sweep_log], capture_output=True, text=True)
 
 
 class Smoke(unittest.TestCase):
@@ -147,6 +164,52 @@ class Smoke(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('# Incident 6', Path(home, 'aim344-results', 'notes.md').read_text())
 
+    def test_efa_bytes_prints_each_device_of_each_node(self):
+        nodes = (
+            # rdma_read_bytes stands for the byte counters that efa-bytes.py does not print.
+            {'host': 'gpu-1', 'deltas_bytes': {
+                **efa_counters('rdmap1s0', tx_bytes=400_000_000, rx_bytes=90_000_000_000, retrans_bytes=0,
+                               rdma_read_bytes=5),
+                **efa_counters('rdmap2s0', tx_bytes=180_000_000_000, rx_bytes=90_000_000_000, retrans_bytes=0)}},
+            {'host': 'gpu-2', 'deltas_bytes': {
+                **efa_counters('rdmap1s0', tx_bytes=90_000_000_000, rx_bytes=135_600_000_000, retrans_bytes=0),
+                **efa_counters('rdmap2s0', tx_bytes=90_000_000_000, rx_bytes=45_200_000_000, retrans_bytes=0)}})
+        with tempfile.TemporaryDirectory() as results:
+            write_counters_log(f'{results}/job-1.counters.log', *nodes)
+            result = efa_bytes(f'{results}/job-1.nccl.log')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            'gpu-1  rdmap1s0     sent     0.4 GB  received    90.0 GB  retrans 0',
+            'gpu-1  rdmap2s0     sent   180.0 GB  received    90.0 GB  retrans 0',
+            'gpu-2  rdmap1s0     sent    90.0 GB  received   135.6 GB  retrans 0',
+            'gpu-2  rdmap2s0     sent    90.0 GB  received    45.2 GB  retrans 0',
+        ])
+
+    def test_efa_bytes_prints_a_missing_counter_as_not_available(self):
+        nodes = (
+            {'host': 'gpu-1', 'deltas_bytes': {
+                **efa_counters('rdmap1s0', tx_bytes=10_000_000_000, rx_bytes=20_000_000_000, retrans_bytes=4096),
+                **efa_counters('rdmap2s0', tx_bytes=30_000_000_000, retrans_bytes=0)}},
+            {'host': 'gpu-2', 'deltas_bytes': {}})
+        with tempfile.TemporaryDirectory() as results:
+            write_counters_log(f'{results}/job-1.counters.log', *nodes)
+            result = efa_bytes(f'{results}/job-1.nccl.log')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            'gpu-1  rdmap1s0     sent    10.0 GB  received    20.0 GB  retrans 4096',
+            'gpu-1  rdmap2s0     sent    30.0 GB  received     n/a     retrans 0',
+            'gpu-2  no EFA byte counters in this record',
+        ])
+
+    def test_efa_bytes_takes_the_sweep_log(self):
+        with tempfile.TemporaryDirectory() as results:
+            # A torch job's log ends in .log; only a sweep's .nccl.log has a counters log beside it.
+            result = efa_bytes(f'{results}/job-1.log')
+            self.assertEqual(result.returncode, 2)
+            self.assertIn('Usage: python3 efa-bytes.py', result.stderr)
+            result = efa_bytes(f'{results}/job-1.nccl.log')
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(f'Cannot read the counters of this sweep: {results}/job-1.counters.log', result.stderr)
 
 if __name__ == '__main__':
     unittest.main()

@@ -16,7 +16,7 @@ The lab assumes that you own the cluster for the session: one login node and two
 | `plugin-state.sh`, `recover-checkpoint.py` | The change and the repair of Incidents 1 and 2 |
 | `setup.sh` | Set-up of the lab on an AWS PCS cluster, run on the login node |
 | `setup-node.sh`, `prejob-prolog.sh`, `profile.sh` | Node preparation, the pre-job health check and the login profile |
-| `efa-counters.py`, `summarize.py`, `inventory.sh` | Measurements and summaries |
+| `efa-counters.py`, `efa-bytes.py`, `summarize.py`, `inventory.sh` | Measurements and summaries |
 | `Dockerfile`, `requirements.txt`, `pins.env` | The two container images and their pins |
 
 ## Set up
@@ -89,4 +89,4 @@ After the reboot, run Checks 2 and 6 on the node (`bash lab.sh collect 2`, `bash
 
 ## Tests
 
-`python3 -m unittest discover -s tests` checks the scripts' syntax, starts each incident of `job.sh` against stub `srun` and `scontrol` commands, derives `lab.env` with `setup.sh` from stub output, and reads a kernel log saved by `lab.sh collect kernel`. It needs no GPU. The incidents themselves were measured on g7.48xlarge; a change to `job.sh`, `lab.sh` or `workload.py` needs a run on a GPU pair.
+`python3 -m unittest discover -s tests` checks the scripts' syntax, starts each incident of `job.sh` against stub `srun` and `scontrol` commands, derives `lab.env` with `setup.sh` from stub output, reads a kernel log saved by `lab.sh collect kernel`, and prints the EFA bytes of a sweep with `efa-bytes.py` from synthetic counters. It needs no GPU. The incidents themselves were measured on g7.48xlarge; a change to `job.sh`, `lab.sh` or `workload.py` needs a run on a GPU pair.
