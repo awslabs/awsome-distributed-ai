@@ -82,7 +82,7 @@ To update: `cd ~/aim347-skills && git pull`, then run `install.sh --force`.
 | Situation | Example prompt |
 |---|---|
 | Before tuning a new cluster | "Measure the GEMM and memory-read ceilings of every GPU and flag slow ones." |
-| A job is slower than expected | "Our job runs at 7 % MFU. Here is its log and a profile of update 6. What limits it?" |
+| A job is slower than expected | "Our job runs at 7 % MFU. Here is its log and a profile of update 4. What limits it?" |
 | A change may or may not have helped | "Here are three runs with microbatch 2 and three without. Did it help?" |
 | After a container or launcher change | "Check that this job's collectives still use EFA." |
 | Choosing how to checkpoint | "Synchronous saves cost us a lot. Would async DCP saves help, and how often should we save?" |

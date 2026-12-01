@@ -1,7 +1,8 @@
 # Worked example: saving and an interruption on two g7.48xlarge (AIM347 lab)
 
-Example values from the AIM347 lab (SmolLM2-1.7B, FSDP2 over 16 GPUs, EFA,
-SDPA attention), not a baseline for another cluster.
+Example values from the AIM347 workshop pages (Module 6; SmolLM2-1.7B, FSDP2
+over 16 GPUs, EFA, SDPA attention), not a baseline for another cluster. They
+come from a different session than the MFU example's recorded runs.
 
 **Fault-free rate.** 76,839 tokens/s: the same job with no saves and no
 profiler, over consecutive updates after warm-up.

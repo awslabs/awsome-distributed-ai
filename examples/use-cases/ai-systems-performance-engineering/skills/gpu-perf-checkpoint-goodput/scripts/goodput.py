@@ -4,7 +4,7 @@
 """Training goodput of a way of saving checkpoints, and a first estimate of the save interval.
 
   goodput.py --initial-tokens A --retained-tokens B --seconds S --fault-free-tps R
-  goodput.py --save-seconds C --mtbf-hours M          (Young/Daly first estimate)
+  goodput.py --save-seconds C --mtbf-hours M          (Young's first estimate)
 
 Retained progress rate = (B - A) / S, where B is the tokens of the updates that the last COMPLETE
 checkpoint holds, A those of the state the interval started from, and S the interval's wall time,
@@ -41,7 +41,7 @@ def main(argv=None):
         done = True
     if a.save_seconds and a.mtbf_hours:
         interval = math.sqrt(2 * a.save_seconds * a.mtbf_hours * 3600)
-        print(f'first estimate of the time between saves (Young/Daly, sqrt(2 x save x MTBF)): {interval / 60:.1f} min')
+        print(f"first estimate of the time between saves (Young, sqrt(2 x save x MTBF)): {interval / 60:.1f} min")
         done = True
     if not done:
         p.error('give --initial-tokens --retained-tokens --seconds [--fault-free-tps], or --save-seconds --mtbf-hours')

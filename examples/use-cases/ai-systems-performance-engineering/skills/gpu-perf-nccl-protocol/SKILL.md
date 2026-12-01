@@ -11,6 +11,11 @@ metadata:
 
 # NCCL protocols
 
+**Ask before running anything.** Benchmarks, profiling runs, nccl-tests and changes to
+environment variables use the cluster's GPUs and can affect other jobs: propose the
+command and its effect, and let the user run or approve it. Reading files the user gave
+you needs no approval.
+
 ## The key facts
 
 - NCCL moves data with one of three protocols, **LL, LL128 and Simple**, and
@@ -43,11 +48,22 @@ metadata:
    `gpu-perf-collective-path` skill's `nccl_path.py` lists them), and check
    that every rank of the fixed run read the setting (`NCCL_PROTO set by
    environment`).
-4. **Repeat both runs** before trusting a difference near the margin, then
-   confirm in the job itself: a faster collective helps only if it was on the
-   critical path (`gpu-perf-profile`).
-5. **Propose** setting `NCCL_PROTO` only for the measured case, with the
-   evidence. Do not set it on the cluster yourself.
+4. **Test the job's own collectives at the job's sizes.** An FSDP job runs
+   all-gather and reduce-scatter, so compare `all_gather_perf` and
+   `reduce_scatter_perf` too; their TUNING lines log the size divided by the
+   ranks. Include the smallest sizes the job uses: Simple is slower there (on
+   the lab's nodes, an 8-byte all-reduce took 112 µs with Simple and 53 µs with
+   NCCL's own choice).
+5. **Repeat both runs, then confirm in the job itself**: a faster collective
+   helps only if it was on the critical path (`gpu-perf-profile`). In the lab,
+   the training job took 5.77 s with NCCL's own choice and 5.78 s with Simple:
+   the nccl-tests gap at 1 to 8 MiB did not show in training.
+6. **Propose** setting `NCCL_PROTO` only for the measured case, with the
+   evidence from both nccl-tests and the job. On nodes whose GPUs connect
+   over PCIe, use `NCCL_PROTO=Simple` rather than `^LL`: a list that starts
+   with `^` turns on every protocol it does not name, including LL128, which
+   ran at 2.80 to 4.21 GB/s from 16 to 64 MiB on the lab's nodes against about
+   39 GB/s with Simple. Do not set it on the cluster yourself.
 
 ## Worked example
 

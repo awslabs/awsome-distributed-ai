@@ -117,32 +117,56 @@ class ProfileTests(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp)
 
-    def rank(self, name, step_us, nccl_end):
-        return trace(self.tmp / name, [
-            {'ph': 'X', 'cat': 'user_annotation', 'name': 'ProfilerStep#5', 'ts': 0, 'dur': step_us},
-            {'ph': 'X', 'cat': 'user_annotation', 'name': 'ProfilerStep#6', 'ts': 1000, 'dur': 100},
-            k('sm90_gemm', 1000, 60), k('ncclDevKernel_AllGather', 1040, nccl_end - 40),
-            k('Memcpy DtoH', 1095, 2, cat='gpu_memcpy')])
+    def rank(self, name, lag_ms=0.0, nccl_ms=50.0, correlate=True):
+        """Steps #0..#4 of 100 ms each, plus a trailing span #5 (prof.step() to prof.stop()).
+        Step #3 (update 4) launches a 60 ms GEMM and an NCCL kernel starting 40 ms later, both on the
+        GPU lag_ms after the span starts, and a 2 ms copy."""
+        ms = 1000
+        events = [{'ph': 'X', 'cat': 'user_annotation', 'name': f'ProfilerStep#{s}', 'ts': s * 100 * ms, 'dur': 100 * ms}
+                  for s in range(5)]
+        events.append({'ph': 'X', 'cat': 'user_annotation', 'name': 'ProfilerStep#5', 'ts': 500 * ms, 'dur': 5 * ms})
+        events.append({'ph': 'X', 'cat': 'gpu_user_annotation', 'name': 'ProfilerStep#3', 'ts': 0, 'dur': 1})
+        base = 300 * ms + lag_ms * ms
+        gpu = [('sm90_gemm', base, 60 * ms, 'kernel', 1), ('ncclDevKernel_AllGather', base + 40 * ms, nccl_ms * ms, 'kernel', 2),
+               ('Memcpy DtoH', base + 95 * ms, 2 * ms, 'gpu_memcpy', 3)]
+        for kname, ts, dur, cat, cid in gpu:
+            e = {'ph': 'X', 'cat': cat, 'name': kname, 'ts': ts, 'dur': dur}
+            if correlate:
+                e['args'] = {'correlation': cid}
+                events.append({'ph': 'X', 'cat': 'cuda_runtime', 'name': 'cudaLaunchKernel', 'ts': 300 * ms + cid * ms,
+                               'dur': 5, 'args': {'correlation': cid}})
+            events.append(e)
+        return trace(self.tmp / name, events)
 
-    def test_breakdown_of_one_update(self):
-        """Compute 0-60 and NCCL 40-90 of a 100 us update: 30 us not overlapped, 8 us idle."""
-        out = run('profile', self.rank('rank0.json', 900, 90), '--update', 6).stdout
-        rows = dict(re.findall(r'  (compute kernels busy|NCCL kernels busy|communication not overlapped|GPU idle)\s+([\d.]+) s', out))
-        self.assertEqual(rows, {'compute kernels busy': '0.000', 'NCCL kernels busy': '0.000',
-                                'communication not overlapped': '0.000', 'GPU idle': '0.000'})
-        self.assertRegex(out, r'compute kernels busy\s+0\.000 s\s+60\.0 %')
-        self.assertRegex(out, r'NCCL kernels busy\s+0\.000 s\s+50\.0 %')
-        self.assertRegex(out, r'communication not overlapped\s+0\.000 s\s+30\.0 %')
-        self.assertRegex(out, r'GPU idle\s+0\.000 s\s+8\.0 %')
-        self.assertIn('sm90_gemm', out)
+    def shares(self, out):
+        return {label: float(v) for label, v in re.findall(
+            r'  (compute kernels busy|NCCL kernels busy|communication not overlapped|GPU idle)\s+[\d.]+ s\s+([\d.]+) %', out)}
 
-    def test_slowest_rank_and_default_update(self):
-        a, b = self.rank('rank0.json', 900, 90), self.rank('rank1.json', 1900, 90)
-        out = run('profile', a, b, '--update', 5).stdout
-        self.assertIn('slowest rank: rank1.json', out)
-        self.assertIn('update ProfilerStep#6', run('profile', a).stdout)
+    def test_update_numbering_and_breakdown(self):
+        """Update 4 is ProfilerStep#3: compute 60 ms, NCCL 40-90 ms, 30 ms not overlapped, idle 3 ms of 97."""
+        out = run('profile', self.rank('rank0.json'), '--update', 4).stdout
+        self.assertIn('update 4 (ProfilerStep#3)', out)
+        self.assertRegex(out, r'compute kernels busy\s+0\.0600 s')
+        self.assertRegex(out, r'communication not overlapped\s+0\.0300 s')
+        self.assertIn('kernels launched in the step', out)
+        self.assertEqual(out, run('profile', self.rank('rank0.json'), '--step', 3).stdout)
 
-    def test_trace_without_steps(self):
+    def test_default_is_the_last_complete_update(self):
+        out = run('profile', self.rank('rank0.json')).stdout
+        self.assertIn('update 5 (ProfilerStep#4)', out)
+
+    def test_gpu_work_after_its_cpu_span_is_counted(self):
+        """The kernels run 80 ms after the span starts, mostly past its end: still attributed to update 4."""
+        lagged = self.shares(run('profile', self.rank('lag.json', lag_ms=80), '--update', 4).stdout)
+        self.assertEqual(lagged, self.shares(run('profile', self.rank('nolag.json'), '--update', 4).stdout))
+        self.assertLess(lagged['GPU idle'], 6)  # 5 ms of the 97 ms window: the gap before the copy
+        out = run('profile', self.rank('nocorr.json', correlate=False), '--update', 4).stdout
+        self.assertIn('no correlation ids', out)
+
+    def test_slowest_rank_and_missing_steps(self):
+        a, b = self.rank('rank0.json'), self.rank('rank1.json', nccl_ms=150)
+        self.assertIn('slowest rank: rank1.json', run('profile', a, b, '--update', 4).stdout)
+        self.assertIn('no ProfilerStep#9', run('profile', a, '--update', 10, check=False).stderr)
         out = run('profile', trace(self.tmp / 'x.json', [k('gemm', 0, 5)]), check=False)
         self.assertIn('no ProfilerStep# span', out.stderr)
 
@@ -152,10 +176,10 @@ class CompareRunsTests(unittest.TestCase):
         self.assertIn('improvement shown', run('compare', '--before', 41.2, 40.8, 41.5, '--after', 38.9, 39.4, 39.1).stdout)
         out = run('compare', '--before', 41.2, 40.8, 41.5, '--after', 40.9, 41.0, 41.3, check=False)
         self.assertEqual(out.returncode, 2)
-        self.assertIn('not shown', out.stdout)
-        out = run('compare', '--before', 41.2, '--after', 30.0, check=False)
-        self.assertIn('repeat each run at least twice', out.stdout)
-        out = run('compare', '--higher-is-better', '--before', 100, 101, '--after', 90, 91, check=False)
+        self.assertIn('within the run-to-run spread', out.stdout)
+        out = run('compare', '--before', 41.2, 41.0, '--after', 30.0, 30.1, check=False)
+        self.assertIn('at least three times', out.stdout)
+        out = run('compare', '--higher-is-better', '--before', 100, 101, 102, '--after', 90, 91, 92, check=False)
         self.assertIn('regression shown', out.stdout)
 
 
@@ -164,17 +188,27 @@ class AttentionTests(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp)
 
-    def verdict(self, names):
-        path = trace(self.tmp / 't.json', [{'ph': 'X', 'cat': 'cpu_op', 'name': n, 'ts': i, 'dur': 1}
-                                            for i, n in enumerate(names)])
-        return run('attention', path).stdout.split('VERDICT: ', 1)[1]
+    def verdict(self, ops):
+        events = []
+        for i, op in enumerate(ops):
+            name, dims = op if isinstance(op, tuple) else (op, None)
+            e = {'ph': 'X', 'cat': 'cpu_op', 'name': name, 'ts': i, 'dur': 1}
+            if dims is not None:
+                e['args'] = {'Input Dims': dims}
+            events.append(e)
+        return run('attention', trace(self.tmp / 't.json', events)).stdout.split('VERDICT: ', 1)[1]
 
     def test_backends(self):
-        self.assertTrue(self.verdict(['aten::_scaled_dot_product_flash_attention',
-                                      'aten::_scaled_dot_product_flash_attention_backward']).startswith('fused: flash'))
-        self.assertTrue(self.verdict(['aten::_scaled_dot_product_attention_math', 'aten::softmax']).startswith('math backend'))
-        self.assertTrue(self.verdict(['aten::matmul', 'aten::softmax', 'aten::matmul']).startswith('eager attention'))
-        self.assertTrue(self.verdict(['aten::linear']).startswith('undecided'))
+        proj = ('aten::matmul', [[8, 2048, 2048], [2048, 2048]])   # a projection: [B, T, d] x [d, d]
+        scores = ('aten::matmul', [[8, 32, 2048, 64], [8, 32, 64, 2048]])  # [B, H, T, e] x [B, H, e, T]
+        self.assertTrue(self.verdict(['aten::_scaled_dot_product_flash_attention', proj, 'aten::softmax'])
+                        .startswith('fused: flash'))
+        self.assertTrue(self.verdict(['flash_attn::_flash_attn_forward', proj, 'aten::softmax']).startswith('fused: flash_attn'))
+        self.assertTrue(self.verdict(['aten::_scaled_dot_product_attention_math']).startswith('math backend'))
+        self.assertTrue(self.verdict([proj, scores, 'aten::softmax']).startswith('eager attention'))
+        # Without shapes, softmax next to matmuls (projections, a MoE router) is not evidence of eager attention.
+        self.assertIn('record_shapes=True', self.verdict(['aten::matmul', 'aten::softmax']))
+        self.assertTrue(self.verdict([proj, 'aten::softmax']).startswith('undecided'))
 
 
 class CollectivePathTests(unittest.TestCase):
@@ -199,8 +233,36 @@ class CollectivePathTests(unittest.TestCase):
                        'node-1:100:100 [0] NCCL INFO AllReduce: 1048576 Bytes -> Algo TREE proto SIMPLE channel 0\n')
         out = run('path', log, '--expect-ranks', 16, check=False)
         self.assertEqual(out.returncode, 2)
-        self.assertIn("{'Simple': 1}", out.stdout)
-        self.assertIn('AllReduce algo TREE proto SIMPLE', out.stdout)
+        self.assertIn('Simple on 1 process(es)', out.stdout)
+        self.assertIn('AllReduce TREE/SIMPLE: 1 size(s), 1048576 to 1048576 bytes', out.stdout)
+
+    def test_rank_keys_providers_and_internal_networks(self):
+        lines = []
+        for r in range(4):
+            # NCCL logs the network once per communicator, so each process prints it more than once.
+            for c in range(3):
+                lines.append(f'2026-11-30T21:00:0{r}.{c}Z ip-10-1-2-3:{100 + r}:{100 + r} [{r}] NCCL INFO Using network AWS Libfabric')
+            lines.append(f'2026-11-30T21:00:0{r}Z ip-10-1-2-3:{100 + r}:{100 + r} [{r}] NCCL INFO NCCL_PROTO set by environment to Simple')
+        lines.append('ip-10-1-2-3:100:100 [0] NCCL INFO NET/OFI Selected provider is efa, fabric is efa (found 2 nics)')
+        log = self.tmp / 'four.log'
+        log.write_text('\n'.join(lines) + '\n')
+        out = run('path', log, '--expect-ranks', 4).stdout
+        self.assertIn('"Using network" line: 4 of 4', out)
+        self.assertIn('Simple on 4 process(es)', out)
+        self.assertEqual(run('path', log, '--expect-ranks', 8, check=False).returncode, 2)
+        log.write_text('\n'.join(lines[:2]) + '\nip-10-1-2-3:100:100 [0] NCCL INFO NET/OFI Selected provider is tcp, fabric is x\n')
+        self.assertIn("provider is ['tcp']", run('path', log, check=False).stdout)
+        log.write_text('ip-10-1-2-3:100:100 [0] NCCL INFO Using network IB\n')
+        self.assertIn('internal network', run('path', log, check=False).stdout)
+
+    def test_tuning_lines_keep_message_sizes(self):
+        log = self.tmp / 'tuning.log'
+        log.write_text(''.join(f'h:1:1 [0] NCCL INFO AllReduce: {s} Bytes -> Algo RING proto LL channel 0\n'
+                               for s in (1 << 20, 1 << 21, 1 << 22, 1 << 23)) +
+                       'h:1:1 [0] NCCL INFO AllReduce: 16777216 Bytes -> Algo RING proto SIMPLE channel 0\n')
+        out = run('path', log, check=False).stdout
+        self.assertIn('AllReduce RING/LL: 4 size(s), 1048576 to 8388608 bytes', out)
+        self.assertIn('AllReduce RING/SIMPLE: 1 size(s), 16777216 to 16777216 bytes', out)
 
     def test_counter_snapshot_waits_out_the_cache(self):
         root = self.tmp / 'ib'
@@ -218,6 +280,17 @@ class CollectivePathTests(unittest.TestCase):
         start = time.monotonic()
         run('efa', 'snapshot', '--root', root, '--no-settle')
         self.assertLess(time.monotonic() - start, 0.3)
+        # Only EFA devices count, and a counter that went backwards is refused.
+        other = root / 'mlx5_0/ports/1/hw_counters'
+        other.mkdir(parents=True)
+        (other / 'tx_bytes').write_text('7\n')
+        (root / 'mlx5_0/device').mkdir()
+        self.assertEqual(set(json.loads(run('efa', 'snapshot', '--root', root, '--no-settle').stdout)['counters']),
+                         {'rdmap0/port1'})
+        b, a2 = self.tmp / 'b.json', self.tmp / 'a.json'
+        b.write_text(json.dumps({'host': 'h', 'time_unix': 1, 'counters': {'rdmap0/port1': {'tx_bytes': 10}}}))
+        a2.write_text(json.dumps({'host': 'h', 'time_unix': 2, 'counters': {'rdmap0/port1': {'tx_bytes': 3}}}))
+        self.assertIn('reset or wrap', run('efa', 'diff', b, a2, check=False).stderr)
         empty = self.tmp / 'e.json'
         empty.write_text(json.dumps({'host': 'h', 'time_unix': 1, 'counters': {}}))
         self.assertIn('no EFA byte counters', run('efa', 'diff', empty, empty, check=False).stderr)
@@ -250,25 +323,23 @@ class GoodputAndDecodeTests(unittest.TestCase):
 
 
 class ProtocolTests(unittest.TestCase):
-    def test_lab_ll_against_simple(self):
-        """The lab's 1 to 64 MiB pair: NCCL's choice (LL) is slower at 1-8 MiB, equal from 16 MiB."""
+    def test_lab_recorded_pair(self):
+        """The lab's recorded pair (2026-11-03): NCCL's choice is far slower from 1 to 8 MiB."""
+        d = LAB / 'tests/fixtures/spain-20261103/nccl-protocols/20261103T133213Z'
+        out = run('protocol', d / 'nccl-choice/all_reduce_perf.txt', d / 'simple/all_reduce_perf.txt',
+                  '--labels', 'NCCL choice', 'Simple').stdout
+        self.assertIn('4 of 7 size(s) are more than 10 % slower with NCCL choice', out)
+        self.assertRegex(out, r'1 MiB\s+1\.32 GB/s')
+
+    def test_reads_busbw_not_algbw(self):
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp)
-        rows = [(1, 3632.3, 0.54, 514.7, 3.82), (2, 15190.8, 0.26, 859.5, 4.57), (4, 28533.4, 0.28, 971.1, 8.10),
-                (8, 59493.3, 0.26, 1191.3, 13.20), (16, 1034.0, 30.42, 1027.8, 30.60),
-                (32, 1809.3, 34.77, 1808.4, 34.79), (64, 3361.7, 37.43, 3335.6, 37.72)]
-
-        def write(name, col):
-            lines = ['#  size count type redop root time algbw busbw #wrong time algbw busbw #wrong']
-            for mib, *v in rows:
-                t, b = v[col], v[col + 1]
-                size = mib * 2 ** 20
-                lines.append(f'0: {size:>12} {size // 4:>10} float sum -1 {t:>9} {b:>6} {b:>6} 0 {t:>9} {b:>6} {b:>6} 0')
-            (tmp / name).write_text('\n'.join(lines) + '\n')
-            return tmp / name
-        out = run('protocol', write('choice.txt', 0), write('simple.txt', 2), '--labels', 'NCCL choice', 'Simple').stdout
-        self.assertIn('4 of 7 size(s) are more than 10 % slower with NCCL choice', out)
-        self.assertRegex(out, r'1 MiB\s+0\.54 GB/s\s+3\.82 GB/s\s+Simple \(7\.1x\)')
+        row = '0: {s:>10} {c:>8} float sum -1 {t:>8} {alg:>6} {bus:>6} N/A {t:>8} {alg:>6} {bus:>6} N/A\n'
+        for name, t_us, alg, bus in (('a.txt', 200.0, 5.0, 9.4), ('b.txt', 100.0, 10.0, 18.8)):
+            (tmp / name).write_text('#  size count type redop root time algbw busbw #wrong\n'
+                                    + row.format(s=1048576, c=262144, t=t_us, alg=alg, bus=bus))
+        out = run('protocol', tmp / 'a.txt', tmp / 'b.txt').stdout
+        self.assertRegex(out, r'1 MiB\s+9\.40 GB/s\s+18\.80 GB/s\s+fixed protocol \(2\.0x\)')
 
 
 class InstallTests(unittest.TestCase):

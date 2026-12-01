@@ -11,6 +11,11 @@ metadata:
 
 # Checkpoints and training goodput
 
+**Ask before running anything.** Benchmarks, profiling runs, nccl-tests and changes to
+environment variables use the cluster's GPUs and can affect other jobs: propose the
+command and its effect, and let the user run or approve it. Reading files the user gave
+you needs no approval.
+
 ## The key facts
 
 - A **complete checkpoint** holds the progress up to its save start, and only
@@ -53,7 +58,8 @@ metadata:
    It warns when goodput exceeds 1, which means the fault-free run is not a
    fair reference.
 3. **Choose the interval.** A first estimate of the time between saves is
-   Young/Daly, sqrt(2 × cost of one save × mean time between failures)
+   Young's, sqrt(2 × cost of one save × mean time between failures), which
+   Daly refines
    ([Reddi, section 7.8.1](https://mlsysbook.ai/vol2/07_fault_tolerance/07_fault_tolerance.html#sec-fault-tolerance-young-daly)):
 
    ```bash

@@ -11,6 +11,11 @@ metadata:
 
 # Useful work and ceilings
 
+**Ask before running anything.** Benchmarks, profiling runs, nccl-tests and changes to
+environment variables use the cluster's GPUs and can affect other jobs: propose the
+command and its effect, and let the user run or approve it. Reading files the user gave
+you needs no approval.
+
 ## The key facts
 
 - Count the work in **tokens, meaning next-token targets**: a sample of T

@@ -11,6 +11,11 @@ metadata:
 
 # Collective path
 
+**Ask before running anything.** Benchmarks, profiling runs, nccl-tests and changes to
+environment variables use the cluster's GPUs and can affect other jobs: propose the
+command and its effect, and let the user run or approve it. Reading files the user gave
+you needs no approval.
+
 ## The key facts
 
 NCCL [tries an external network plugin first](https://github.com/NVIDIA/nccl/blob/v2.30.4-1/src/plugin/net.cc#L281-L292).
@@ -29,7 +34,8 @@ A collective that falls back to Socket passes none of layers 2 to 4.
 
 ## Procedure
 
-1. **Log the layers.** In the environment **of the ranks**, set
+1. **Log the layers** (ask first: this changes the job's environment). In the
+   environment **of the ranks**, set
    `NCCL_DEBUG=INFO` and `NCCL_DEBUG_SUBSYS=INIT,ENV,NET,TUNING`. A launcher
    or a container can drop your shell's values: if rank 0 of a communicator
    logs an `NCCL INFO` line with a collective's name, its `Bytes -> Algo`
@@ -58,8 +64,10 @@ A collective that falls back to Socket passes none of layers 2 to 4.
    [`hw_counters/lifespan`](https://www.kernel.org/doc/Documentation/ABI/stable/sysfs-class-infiniband)
    milliseconds, so `snapshot` waits that long plus a margin before reading.
    Note which of `tx_bytes`, `rdma_read_bytes`, `rdma_write_bytes` and
-   `rdma_write_recv_bytes` rose: RDMA transport moves bytes in the
-   `rdma_*` counters, SENDRECV in `tx_bytes`/`rx_bytes`.
+   `rdma_write_recv_bytes` rose. Which counters rise depends on the transport
+   and the instance type, so do not infer the transport from them: on
+   g7.48xlarge with `OFI_NCCL_PROTOCOL=RDMA`, `tx_bytes` and `rx_bytes` rose
+   by about 128 GB per node in the lab. Read the transport from layer 2.
 4. **If it fell back to Socket**, check where the plugin went missing: the
    container's library path (`LD_LIBRARY_PATH`, the `libnccl-net*.so` it
    should find), `FI_PROVIDER`, and `NCCL_NET`. Setting `NCCL_NET` to the

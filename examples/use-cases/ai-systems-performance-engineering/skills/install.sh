@@ -2,7 +2,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: MIT-0
 #
-# Install the GPU failure-diagnosis skills into any agent's skills directory.
+# Install the gpu-* agent skills of this folder into any agent's skills directory.
 #
 #   ./install.sh [--dest DIR ...] [--agent claude|opencode|kiro|all] [--scope global|project]
 #                [--project-dir DIR] [--link] [--force] [--uninstall]

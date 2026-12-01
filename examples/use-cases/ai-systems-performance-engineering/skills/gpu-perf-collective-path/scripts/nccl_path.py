@@ -23,7 +23,8 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-PROCESS = re.compile(r'^(?:\[\d+\]\s*)?(?:\d+:\s*)?(\S+?):(\d+):\d+ \[(\d+)\] NCCL INFO ')
+# host:pid:tid [device] NCCL INFO, anywhere in the line (timestamps, srun -l or launcher prefixes before it).
+PROCESS = re.compile(r'(?:^|\s|\])([^\s\]]+?):(\d+):\d+ \[(\d+)\] NCCL INFO ')
 PATTERNS = {
     'network': re.compile(r'NCCL INFO Using network (.+?)\s*$'),
     'transport': re.compile(r'Using transport protocol (\S+)'),
@@ -34,7 +35,7 @@ PATTERNS = {
 
 
 def read(paths):
-    per_process, choices, proto_env = {}, Counter(), Counter()
+    per_process, choices, proto_env = {}, Counter(), {}
     for path in paths:
         for line in Path(path).read_text(errors='replace').splitlines():
             m = PROCESS.search(line)
@@ -45,10 +46,10 @@ def read(paths):
                     per_process.setdefault(key, {}).setdefault(name, Counter())[v.group(1)] += 1
             v = PATTERNS['proto_env'].search(line)
             if v:
-                proto_env[v.group(1)] += 1
+                proto_env.setdefault(v.group(1), set()).add(key)
             v = PATTERNS['choice'].search(line)
             if v:
-                choices[(v.group(1), v.group(3), v.group(4))] += 1
+                choices[(v.group(1), int(v.group(2)), v.group(3), v.group(4))] += 1
     return per_process, choices, proto_env
 
 
@@ -69,15 +70,24 @@ def main(argv=None):
     for n, (name, label) in enumerate((('network', 'Using network'), ('transport', 'Using transport protocol'),
                                        ('provider', 'Selected provider is')), 1):
         print(f'  {n} {label:<26} ' + (', '.join(f'{k}: {c} process(es)' for k, c in layer[name].items()) or 'not logged'))
-    print(f'  - NCCL_PROTO from the environment: {dict(proto_env) or "not logged (unset, or ENV not in NCCL_DEBUG_SUBSYS)"}')
+    env = {value: len(keys) for value, keys in proto_env.items()}
+    print(f'  - NCCL_PROTO from the environment: ' +
+          (', '.join(f'{v} on {n} process(es)' for v, n in env.items()) or 'not logged (unset, or ENV not in NCCL_DEBUG_SUBSYS)'))
     if choices:
-        print('  - protocol choices logged (TUNING):')
-        for (coll, algo, proto), c in sorted(choices.items())[:12]:
-            print(f'      {coll} algo {algo} proto {proto}: {c} message size(s)')
+        print('  - algorithm and protocol per message size (TUNING; FSDP all-gather and reduce-scatter log size / ranks):')
+        seen = {}
+        for (coll, size, algo, proto), c in sorted(choices.items()):
+            seen.setdefault((coll, algo, proto), []).append(size)
+        for (coll, algo, proto), sizes in sorted(seen.items()):
+            print(f'      {coll} {algo}/{proto}: {len(sizes)} size(s), {min(sizes)} to {max(sizes)} bytes')
     networks = set(layer['network'])
     socket = any(n.lower().startswith('socket') for n in networks)
     if socket:
         print('VERDICT: Socket fallback: the plugin was not used by some or all processes; the collectives ran over TCP')
+        return 1
+    internal = sorted(n for n in networks if n in ('IB', 'IB/SHARP'))
+    if internal:
+        print(f'VERDICT: NCCL internal network {internal}, not the EFA plugin')
         return 1
     if not networks or (a.expect_ranks and with_network < a.expect_ranks):
         print('VERDICT: undecided: "Using network" missing for some processes; check NCCL_DEBUG=INFO reached every rank')

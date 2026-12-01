@@ -11,6 +11,11 @@ metadata:
 
 # Attention and memory
 
+**Ask before running anything.** Benchmarks, profiling runs, nccl-tests and changes to
+environment variables use the cluster's GPUs and can affect other jobs: propose the
+command and its effect, and let the user run or approve it. Reading files the user gave
+you needs no approval.
+
 ## The key facts
 
 - For a sequence of T positions, **eager attention** writes a T × T matrix

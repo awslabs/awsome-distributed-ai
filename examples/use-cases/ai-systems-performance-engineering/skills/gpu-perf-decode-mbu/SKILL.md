@@ -11,6 +11,11 @@ metadata:
 
 # Decode rate and MBU
 
+**Ask before running anything.** Benchmarks, profiling runs, nccl-tests and changes to
+environment variables use the cluster's GPUs and can affect other jobs: propose the
+command and its effect, and let the user run or approve it. Reading files the user gave
+you needs no approval.
+
 ## The key facts
 
 - A server first runs the model over the whole prompt (**prefill**), then
@@ -20,7 +25,8 @@ metadata:
   about 1 FLOP per byte read, far left of the GPU's ridge point: decode is
   **memory-bound**. With R requests the step still reads the weights once and
   does about R FLOP per byte.
-- **Shortest step** = weight bytes ÷ memory-read rate. **Decode MBU** = that
+- **Weight-read time** = weight bytes ÷ memory-read rate, the step time if
+  reading the weights were all a step did. **Decode MBU** = that
   time ÷ the measured step time. It counts weights only (not the KV cache), and
   a step can read faster than a streaming-read benchmark, so MBU can exceed
   100 %.

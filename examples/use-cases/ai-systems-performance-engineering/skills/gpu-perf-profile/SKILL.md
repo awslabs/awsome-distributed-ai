@@ -11,6 +11,11 @@ metadata:
 
 # Find the limit
 
+**Ask before running anything.** Benchmarks, profiling runs, nccl-tests and changes to
+environment variables use the cluster's GPUs and can affect other jobs: propose the
+command and its effect, and let the user run or approve it. Reading files the user gave
+you needs no approval.
+
 ## The key facts
 
 - NCCL runs a collective on the GPU alongside computation, so a collective can
@@ -33,18 +38,23 @@ metadata:
 2. **Read the slowest rank first**:
 
    ```bash
-   python3 scripts/profile_breakdown.py trace-rank-*.json --update 6
+   python3 scripts/profile_breakdown.py trace-rank-*.json --update 4   # update 4 = ProfilerStep#3
    ```
 
-   It prints compute busy, NCCL busy, communication not overlapped, GPU idle
-   and the top kernels for that update on each rank, then names the slowest.
-   It only reads the traces.
+   Updates count from 1, so update u is the span `ProfilerStep#<u-1>`
+   (`--step N` picks a span by its own number). Without either, it reads the
+   last complete update: the last span runs from the final `prof.step()` to
+   `prof.stop()` and holds no update. It attributes each kernel to the update
+   whose CPU code launched it, because GPU work runs after its CPU span. It
+   prints compute busy, NCCL busy, communication not overlapped, GPU idle and
+   the top kernels on each rank, then names the slowest. It only reads the
+   traces.
 3. **Interpret:**
 
    | Large share | Likely limit | Next |
    |---|---|---|
    | Communication not overlapped | Collectives on the critical path | Check the transport first (`gpu-perf-collective-path`): a Socket fallback is the usual cause; then overlap and bucket sizes |
-   | Compute, dominated by attention kernels | Attention | `gpu-perf-attention` |
+   | Compute, with eager attention in the model | Possibly attention: kernel names cannot separate attention GEMMs from projection GEMMs | `gpu-perf-attention`, and mark attention with `record_function` ranges to measure it |
    | GPU idle | Input pipeline, host work or synchronization | Profile the CPU side; check the data loader |
    | Compute, spread over GEMMs | The model's arithmetic | Compare MFU with the GEMM ceiling (`gpu-perf-mfu`) |
 
@@ -52,7 +62,7 @@ metadata:
    run on the same allocation. Then:
 
    ```bash
-   python3 scripts/compare_runs.py --before 41.2 40.8 41.5 --after 38.9 39.4 39.1   # seconds per update
+   python3 scripts/compare_runs.py --before 41.2 40.8 41.5 --after 38.9 39.4 39.1   # seconds per update, 3+ runs each
    ```
 
    It reports "shown" only when every run with the change beats every run

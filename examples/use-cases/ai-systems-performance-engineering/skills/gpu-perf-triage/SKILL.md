@@ -25,8 +25,10 @@ decision, read that evidence first, then load the named skill.
   kernels ran is a hypothesis about waiting, not a proof.
 - **Take update times from runs without the profiler**, because the profiler
   adds work.
-- **Never change a shared cluster's settings, images or nodes yourself.**
-  Propose the change and its expected effect, and let the user run it.
+- **Ask before running anything, and never change a cluster yourself.**
+  Benchmarks, profiling runs, nccl-tests and changes to settings, images or
+  nodes use GPUs that other jobs may need. Propose the command or change and
+  its expected effect, and let the user run or approve it.
 - **Report what stayed undecided** rather than guessing.
 
 ## Starting points
