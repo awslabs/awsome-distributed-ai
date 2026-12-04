@@ -6,6 +6,13 @@ DRV_VERSION=$(modinfo -F version nvidia)
 DRV_VERSION_MAJOR=${DRV_VERSION%%.*}
 MOCK_PKG=libnvidia-compute-${DRV_VERSION_MAJOR}
 
+# Newer HyperPod AMIs already install and hold this placeholder. Reinstalling it would
+# change a held package and fail, so there is nothing to do.
+if dpkg-query -W -f='${Status}' "${MOCK_PKG}" 2>/dev/null | grep -q "ok installed"; then
+    echo "${MOCK_PKG} $(dpkg-query -W -f='${Version}' "${MOCK_PKG}") already installed; skipping"
+    exit 0
+fi
+
 #apt-get -y -o DPkg::Lock::Timeout=120 update   # Most likely this has been been done by another script.
 apt-get -y -o DPkg::Lock::Timeout=120 install equivs
 
