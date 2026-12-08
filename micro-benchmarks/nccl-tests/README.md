@@ -33,27 +33,27 @@ For deployment options, see [Kubeflow MPI Operator](https://github.com/kubeflow/
 
 The NCCL tests are packaged in a container.
 
-The container pins the following mutually compatible release set. EFA installer 1.50.0 bundles aws-ofi-nccl 1.21.1 and libfabric 2.6.0amzn1.0; the [aws-ofi-nccl 1.21.1 release notes](https://github.com/aws/aws-ofi-nccl/releases/tag/v1.21.1) identify NCCL 2.31.2-1 as its tested NCCL release, and the [EFA installer 1.50.0 release notes](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/efa-changelog.html) identify the bundled plugin version.
+The container pins the following mutually compatible release set. EFA installer 1.52.0 bundles aws-ofi-nccl 1.23.0 and libfabric 2.7.0amzn4.0; the [aws-ofi-nccl 1.23.0 release notes](https://github.com/aws/aws-ofi-nccl/releases/tag/v1.23.0) identify NCCL 2.32.6-1 and libfabric 2.7.0amzn4.0 as its tested releases, and the [EFA installer 1.52.0 release notes](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/efa-changelog.html) identify the bundled plugin version.
 
 > | Variable              | Default     | Repository                                                                                  |
 > |-----------------------|-------------|---------------------------------------------------------------------------------------------|
-> |`CUDA_VERSION`         | `13.1.2`    | [CUDA container tag](https://catalog.ngc.nvidia.com/orgs/nvidia/containers/cuda/tags)       |
+> |`CUDA_VERSION`         | `13.5.0`    | [CUDA container tag](https://catalog.ngc.nvidia.com/orgs/nvidia/containers/cuda/tags)       |
 > |`GDRCOPY_VERSION`      | `v2.6`      | [GDRCopy v2.6](https://github.com/NVIDIA/gdrcopy/releases/tag/v2.6)                         |
-> |`EFA_INSTALLER_VERSION`| `1.50.0`    | [EFA release notes](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/efa-changelog.html) |
-> |aws-ofi-nccl           | `v1.21.1`   | [aws-ofi-nccl v1.21.1](https://github.com/aws/aws-ofi-nccl/releases/tag/v1.21.1), bundled by EFA installer 1.50.0 |
-> |`NCCL_VERSION`         | `v2.31.2-1` | [NCCL v2.31.2-1](https://github.com/NVIDIA/nccl/releases/tag/v2.31.2-1)                     |
+> |`EFA_INSTALLER_VERSION`| `1.52.0`    | [EFA release notes](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/efa-changelog.html) |
+> |`AWS_OFI_NCCL_VERSION` | `v1.23.0`   | [aws-ofi-nccl v1.23.0](https://github.com/aws/aws-ofi-nccl/releases/tag/v1.23.0), bundled by EFA installer 1.52.0 |
+> |`NCCL_VERSION`         | `v2.32.6-1` | [NCCL v2.32.6-1](https://github.com/NVIDIA/nccl/releases/tag/v2.32.6-1)                     |
 > |`NCCL_TESTS_VERSION`   | `v2.20.0`   | [nccl-tests v2.20.0](https://github.com/NVIDIA/nccl-tests/releases/tag/v2.20.0)             |
 
-The image is built with `NVCC_GENCODE` covering `sm_80`, `sm_86`, `sm_89`, `sm_90`, `sm_100`, `sm_103`, and `sm_120`, which provides native binaries for A100, RTX 30/Ada/Lovelace, H100/H200, B200/GB200, B300/GB300, G7 (RTX PRO 4500 Blackwell Server Edition), and G7e (RTX PRO 6000 Blackwell Server Edition). PTX is not embedded; add a new architecture to both `NVCC_GENCODE` lines in `nccl-tests.Dockerfile` before targeting it.
+The image is built with `NVCC_GENCODE` covering `sm_80`, `sm_86`, `sm_89`, `sm_90`, `sm_100`, `sm_103`, `sm_107`, and `sm_120`, which provides native binaries for A100, RTX 30/Ada/Lovelace, H100/H200, B200/GB200, B300/GB300, Rubin (P7), G7 (RTX PRO 4500 Blackwell Server Edition), and G7e (RTX PRO 6000 Blackwell Server Edition). PTX is not embedded; add a new architecture to both `NVCC_GENCODE` lines in `nccl-tests.Dockerfile` before targeting it.
 
 Set the pinned versions and image tag from the `micro-benchmarks/nccl-tests` directory:
 
 ```bash
-CUDA_VERSION=13.1.2
+CUDA_VERSION=13.5.0
 GDRCOPY_VERSION=v2.6
-EFA_INSTALLER_VERSION=1.50.0
-AWS_OFI_NCCL_VERSION=v1.21.1
-NCCL_VERSION=v2.31.2-1
+EFA_INSTALLER_VERSION=1.52.0
+AWS_OFI_NCCL_VERSION=v1.23.0
+NCCL_VERSION=v2.32.6-1
 NCCL_TESTS_VERSION=v2.20.0
 TAG="cuda${CUDA_VERSION}-efa${EFA_INSTALLER_VERSION}-ofi${AWS_OFI_NCCL_VERSION}-nccl${NCCL_VERSION}-tests${NCCL_TESTS_VERSION}"
 CONTAINER_IMAGE_NAME_TAG="nccl-tests:${TAG}"
@@ -70,6 +70,7 @@ Build the container locally with the commands below, or use the matching pinned 
           --build-arg="CUDA_VERSION=${CUDA_VERSION}" \
           --build-arg="GDRCOPY_VERSION=${GDRCOPY_VERSION}" \
           --build-arg="EFA_INSTALLER_VERSION=${EFA_INSTALLER_VERSION}" \
+          --build-arg="AWS_OFI_NCCL_VERSION=${AWS_OFI_NCCL_VERSION}" \
           --build-arg="NCCL_VERSION=${NCCL_VERSION}" \
           --build-arg="NCCL_TESTS_VERSION=${NCCL_TESTS_VERSION}" \
           -t ${CONTAINER_IMAGE_NAME_TAG} \
@@ -82,9 +83,9 @@ Build the container locally with the commands below, or use the matching pinned 
 
    ```
    REPOSITORY               TAG                        IMAGE ID       CREATED         SIZE
-   nccl-tests               cuda13.1.2-efa1.50.0-ofiv1.21.1-ncclv2.31.2-1-testsv2.20.0   <image-id>   <created>   <size>
+   nccl-tests               cuda13.5.0-efa1.52.0-ofiv1.23.0-ncclv2.32.6-1-testsv2.20.0   <image-id>   <created>   <size>
    ...
-   nvcr.io/nvidia/cuda      13.1.2-devel-ubuntu22.04   <image-id>   <created>   <size>
+   nvcr.io/nvidia/cuda      13.5.0-devel-ubuntu22.04   <image-id>   <created>   <size>
    ```
 
 ### Slurm
@@ -251,13 +252,13 @@ To change the type of collective to test, modify the line with `srun` in the fil
 
    - `slotsPerWorker: 8`: set to the number of GPUs per node in your cluster
    - `<account>.dkr.ecr.<region>.amazonaws.com/<image>:<tag>`: set to your container image URI. You may specify the public ECR image instead as `image: public.ecr.aws/hpc-cloud/nccl-tests:<tag>`. Note: change both locations in the file. You may use `echo ${CONTAINER_IMAGE_NAME_TAG}` to print the image URI.
-   - `-np 16`: set `-np` to `number_of_worker_nodes * number_of_gpus_per_node`. For other `mpirun` parameters, see the [aws-ofi-nccl v1.21.1 EFA environment variables](https://github.com/aws/aws-ofi-nccl/blob/v1.21.1/doc/efa-env-var.md).
+   - `-np 16`: set `-np` to `number_of_worker_nodes * number_of_gpus_per_node`. For other `mpirun` parameters, see the [aws-ofi-nccl v1.23.0 EFA environment variables](https://github.com/aws/aws-ofi-nccl/blob/v1.23.0/doc/efa-env-var.md).
    - `replicas: 2`: set to number of worker pods you would like the test to run on. This must be less than or eaqual to the number of nodes in your cluster.
    - `node.kubernetes.io/instance-type: "p5.48xlarge"`: set to the instance type of the nodes in your cluster against which you would like the nccl test to be run
    - `nvidia.com/gpu: 8`: set to the number of GPUs per node in your cluster, adjust in both the limits and requests section
    - `vpc.amazonaws.com/efa: 32`: set to the number of EFA adapters per node in your cluster, adjust in both the limits and requests section
 
-   Please note that the current default settings have been specified for instance type p5.48xlarge. Only the image URI is required to be set for running the test on this instance type.
+   Please note that the current default settings have been specified for instance type p5.48xlarge. Only the image URI is required to be set for running the test on this instance type. For p7-rubin.48xlarge, use `kubernetes/nccl-tests-p7-rubin.yaml` instead; see [Running on p7-rubin.48xlarge](#running-on-p7-rubin48xlarge).
    The current manifest executes the `all_reduce_perf` test. If you wish to execute other NCCL tests, change the section between lines 59 and 73 in this MPIJob manifest file.
 
 2. Apply the MPIJob manifest to the cluster
@@ -330,6 +331,19 @@ To run a multi-node job on instances under one bottom-layer network node, add th
 Required pod affinity on the same label instead can leave workers `Pending`: the scheduler places the first worker before the others exist, possibly on a node whose network node has no other free node.
 
 [`kubernetes/efa-latency/`](kubernetes/efa-latency/) measures what the distance costs: one-way EFA latency between every pair of instances, grouped by how many layers they share. On Slurm, [`slurm/topology-aware-nccl-tests/`](slurm/topology-aware-nccl-tests/) covers the same placement question with the Slurm topology plugin and a topologically sorted hostfile.
+
+### Running on p7-rubin.48xlarge
+
+The Dockerfile builds NCCL and nccl-tests with `sm_107` code for NVIDIA Rubin. The host NVIDIA driver is outside the container: the [CUDA 13.5 release notes](https://docs.nvidia.com/cuda/archive/13.5.0/cuda-toolkit-release-notes/index.html) state that newly enabled platforms require an R620 or later driver that supports them, so check the driver on the AMI before you run the tests.
+
+Do not choose the AMI by its EFA version alone. Check that the AMI release notes list p7-rubin.48xlarge as a supported instance type and that the NVIDIA driver on the AMI supports Rubin.
+
+- Slurm with container: `slurm/nccl-tests-container.sbatch` already runs 2 nodes with 8 tasks per node and `-g 1`. Import the image built from this release set with Enroot and pass it as `IMAGE`, for example `IMAGE=/fsx/nccl-tests.sqsh sbatch slurm/nccl-tests-container.sbatch`.
+- Slurm with AMI: `slurm/nccl-tests-ami.sbatch` defaults to the CUDA 13.0 build under `/usr/local/cuda-13.0`. Pass the path to an `all_reduce_perf` built for Rubin as the first argument and its library directory as the second argument: `sbatch slurm/nccl-tests-ami.sbatch <path>/all_reduce_perf <path>/lib`.
+- Topology-aware tests: to run the 8 pairs of the same local rank on 2 nodes in parallel, use `NCCL_TESTS_SPLIT_MASK=0x7`, for example `IMAGE=/fsx/nccl-tests.sqsh sbatch --nodes=2 nccl-tests-container.sbatch allreduce /fsx 0x7` from `slurm/topology-aware-nccl-tests`. The AMI variant does not take a binary path: it runs the binaries in `/opt/nccl-tests/build` and puts `/opt/nccl/build/lib` first on `LD_LIBRARY_PATH`, so build NCCL and nccl-tests with `sm_107` at those paths on every node. Its second argument adds a library directory: `sbatch --nodes=2 nccl-tests-ami.sbatch allreduce <library path> 0x7`.
+- Amazon EKS: use [`kubernetes/nccl-tests-p7-rubin.yaml`](kubernetes/nccl-tests-p7-rubin.yaml) and set the image URI in both the launcher and the worker. The launcher does not override `PATH` or `LD_LIBRARY_PATH` and uses the image environment. From the `micro-benchmarks/nccl-tests` directory, run the job with `kubectl apply -f kubernetes/nccl-tests-p7-rubin.yaml` and delete it with `kubectl delete -f kubernetes/nccl-tests-p7-rubin.yaml`.
+
+The p7-rubin.48xlarge manifest sets `vpc.amazonaws.com/efa: 18` in both requests and limits, which requests every EFA device on a node that exposes all 18 network cards as EFA. If the node exposes only the 16 EFA devices closest to the GPUs, set both values to 16. Check the number with `kubectl get node <name> -o jsonpath='{.status.allocatable.vpc\.amazonaws\.com/efa}'`. On a node with allocatable=18, requesting 16 does not select which 16 devices the pod receives. With either configuration, to confirm that the 16 EFA devices closest to the GPUs carried the traffic, add `-x NCCL_DEBUG_SUBSYS=INIT,GRAPH,NET` to the `mpirun` arguments so that `NCCL_DEBUG=INFO` also prints the NCCL topology and the NET selection, and compare the per-EFA tx/rx counters before and after the run.
 
 ## 3. Understanding NCCL Bandwidth
 

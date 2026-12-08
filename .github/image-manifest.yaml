@@ -33,9 +33,9 @@ images:
       - amd64
       - arm64
     build_args:
-      CUDA_VERSION: "13.1.2"
+      CUDA_VERSION: "13.5.0"
       GDRCOPY_VERSION: "v2.6"
-      EFA_INSTALLER_VERSION: "1.50.0"
-      AWS_OFI_NCCL_VERSION: "v1.21.1"
-      NCCL_VERSION: "v2.31.2-1"
+      EFA_INSTALLER_VERSION: "1.52.0"
+      AWS_OFI_NCCL_VERSION: "v1.23.0"
+      NCCL_VERSION: "v2.32.6-1"
       NCCL_TESTS_VERSION: "v2.20.0"
