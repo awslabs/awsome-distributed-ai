@@ -193,7 +193,12 @@ automatically.
 | `p5en.48xlarge` | 8× H200 | 16 | `add-cng-p5.yaml` |
 | `p6-b200.48xlarge` | 8× B200 | 8 | `add-cng-p6-b200.yaml` |
 | `p6-b300.48xlarge` | 8× B300 | 16 (of 17 interfaces; the primary is ENA-only) | `add-cng-p6-b300.yaml` |
+| `p6-b300.48xlarge-efa-only` | 8× B300 | 16 `efa-only` (no IP address on the EFA cards) | `add-cng-p6-b300-efa-only.yaml` |
 | `g7.48xlarge` | 8 | 2 | `add-cng.yaml` (`EfaInterfaceCount=2`) |
+
+`p6-b300.48xlarge-efa-only` launches the same `p6-b300.48xlarge` instances. Each of the 16
+EFA cards then carries an `efa-only` interface (an EFA device without an IP address), so a
+node uses one private IP address instead of 17. Use it when subnet IP addresses are scarce.
 
 **Capacity options:**
 
@@ -757,6 +762,7 @@ parameter and default, see [PARAMETERS.md](./docs/PARAMETERS.md).
 | [`add-cng-p5.yaml`](./assets/add-cng-p5.yaml) | P5/P5e/P5en nodes (16/32 EFA interfaces, by type) | [![Launch](images/launch-stack.svg)](https://console.aws.amazon.com/cloudformation/home#/stacks/quickcreate?templateUrl=https://awsome-distributed-ai.s3.amazonaws.com/templates/aws-pcs/add-cng-p5.yaml&stackName=pcs-add-cng-p5) |
 | [`add-cng-p6-b200.yaml`](./assets/add-cng-p6-b200.yaml) | P6-B200 nodes (8 EFA interfaces) | [![Launch](images/launch-stack.svg)](https://console.aws.amazon.com/cloudformation/home#/stacks/quickcreate?templateUrl=https://awsome-distributed-ai.s3.amazonaws.com/templates/aws-pcs/add-cng-p6-b200.yaml&stackName=pcs-add-cng-p6-b200) |
 | [`add-cng-p6-b300.yaml`](./assets/add-cng-p6-b300.yaml) | P6-B300 nodes (17 interfaces: 16 EFA + 1 ENA) | [![Launch](images/launch-stack.svg)](https://console.aws.amazon.com/cloudformation/home#/stacks/quickcreate?templateUrl=https://awsome-distributed-ai.s3.amazonaws.com/templates/aws-pcs/add-cng-p6-b300.yaml&stackName=pcs-add-cng-p6-b300) |
+| [`add-cng-p6-b300-efa-only.yaml`](./assets/add-cng-p6-b300-efa-only.yaml) | P6-B300 nodes with `efa-only` interfaces (17 interfaces: 16 EFA-only + 1 ENA) | [![Launch](images/launch-stack.svg)](https://console.aws.amazon.com/cloudformation/home#/stacks/quickcreate?templateUrl=https://awsome-distributed-ai.s3.amazonaws.com/templates/aws-pcs/add-cng-p6-b300-efa-only.yaml&stackName=pcs-add-cng-p6-b300-efa-only) |
 | [`pcs-ready-dlami-with-enroot-pyxis.yaml`](./assets/pcs-ready-dlami-with-enroot-pyxis.yaml) | EC2 Image Builder: bake Enroot 3.5.0 + Pyxis 0.20.0 into the PCS-Ready DLAMI | [![Launch](images/launch-stack.svg)](https://console.aws.amazon.com/cloudformation/home#/stacks/quickcreate?templateUrl=https://awsome-distributed-ai.s3.amazonaws.com/templates/aws-pcs/pcs-ready-dlami-with-enroot-pyxis.yaml&stackName=pcs-dlami) |
 
 `add-cng*` templates create a Slurm queue only when `QueueName` is set (leave it empty
@@ -797,7 +803,7 @@ pcs-ml-cluster-deploy-all.yaml                    ← user deploys this
 │          └─ install-monitoring.sh (nodeReady)
 │
 └─► add-cng-p5.yaml / add-cng-p6-b200.yaml       ← GPU queue (optional)
-    / add-cng-p6-b300.yaml
+    / add-cng-p6-b300.yaml / add-cng-p6-b300-efa-only.yaml
       • Multi-NIC EFA (16/32 cards, per-family)
       • MonitoringRole=compute → DCGM Exporter
       • Same external script pattern as compute CNG

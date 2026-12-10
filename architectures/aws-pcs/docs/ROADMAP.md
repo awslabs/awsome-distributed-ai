@@ -65,7 +65,7 @@ Priority: 🔴 high · 🟡 medium · 🟢 low
   with a different NIC/EFA layout (e.g. p6e-gb200 = 17 network cards) and likely need an
   arm64 PCS-Ready DLAMI and arm64 Enroot/Pyxis builds — validate the AMI, EFA, and a
   sample run.
-- [ ] 🟢 **Consolidate the per-family GPU add-cng templates (p5 / p6-b200 / p6-b300).**
+- [ ] 🟢 **Consolidate the per-family GPU add-cng templates (p5 / p6-b200 / p6-b300 / p6-b300-efa-only).**
   The three `add-cng-p6*`/`add-cng-p5` templates are ~85% identical; the real difference
   is the `NetworkInterfaces` EFA layout (card count, whether card 0 is EFA or ENA-only, and
   the EFA DeviceIndex). They are kept separate today so each NIC list stays flat and
