@@ -474,6 +474,10 @@ which differs from p5/b200's "card 0 = EFA, DeviceIndex 1" layout). The instance
 is locked via `AllowedValues` so a different type can't be selected through this
 template — pick the matching `add-cng-*.yaml` for the family you want.
 
+`add-cng-p6-b300-efa-only.yaml` is the same template with `InterfaceType: efa-only` on cards
+1-16 (an EFA device without an IP address), so a node uses one private IP address. In
+deploy-all, select it with `PseriesInstanceType=p6-b300.48xlarge-efa-only`.
+
 ## 6. Known issues
 
 ### 6.1 First-srun-on-a-fresh-cpu1-node can drain the node ("Prolog error")
