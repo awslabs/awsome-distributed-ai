@@ -1,0 +1,152 @@
+# nixlbench between two instances of one P7-VeraRubin UltraServer over multi-node NVLink:
+# 2 pods x 1 Rubin GPU, NIXL UCX backend, GPU memory to GPU memory. The pods select either
+# p7-verarubin.88xlarge (u-p7-verarubinx72) or p7n-verarubin.88xlarge (u-p7n-verarubinx72),
+# stay in one NVLink domain (nvidia.com/gpu.clique) and land on different instances.
+# The pods request no EFA devices, so UCX can move the data only over multi-node NVLink
+# (cuda_ipc) or over TCP. Each pod runs two cases in order: "cudamalloc" (nixlbench default
+# cudaMalloc buffers) and "vmm" (--enable_vmm, cuMemCreate buffers with fabric handles).
+# UCX_PROTO_INFO=y prints the transport UCX selected, and nvidia-smi prints the NVLink
+# counters of the pod's GPU before and after each case.
+# Requires the NVIDIA DRA driver with ComputeDomains enabled and GPU Feature Discovery for the
+# nvidia.com/gpu.clique label. Set the image field to an arm64 or multi-arch image built from
+# nixlbench.Dockerfile, with NIXL_VERSION set to the NIXL version you want to measure.
+---
+apiVersion: resource.nvidia.com/v1beta1
+kind: ComputeDomain
+metadata:
+  name: nixlbench-p7-verarubin-compute-domain
+spec:
+  numNodes: 0
+  channel:
+    resourceClaimTemplate:
+      name: nixlbench-p7-verarubin-compute-domain-channel
+---
+# Headless Service that gives each pod a DNS name: nixlbench-p7-verarubin-<index>.nixlbench-p7-verarubin
+apiVersion: v1
+kind: Service
+metadata:
+  name: nixlbench-p7-verarubin
+spec:
+  clusterIP: None
+  selector:
+    app: nixlbench-p7-verarubin
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nixlbench-p7-verarubin
+spec:
+  completions: 2
+  parallelism: 2
+  completionMode: Indexed
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        app: nixlbench-p7-verarubin
+    spec:
+      subdomain: nixlbench-p7-verarubin
+      restartPolicy: Never
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: node.kubernetes.io/instance-type
+                operator: In
+                values:
+                - p7-verarubin.88xlarge
+                - p7n-verarubin.88xlarge
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchExpressions:
+              - key: app
+                operator: In
+                values:
+                - nixlbench-p7-verarubin
+            topologyKey: nvidia.com/gpu.clique
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchExpressions:
+              - key: app
+                operator: In
+                values:
+                - nixlbench-p7-verarubin
+            topologyKey: kubernetes.io/hostname
+      containers:
+      - image: <account>.dkr.ecr.<region>.amazonaws.com/<image>:<tag>
+        imagePullPolicy: IfNotPresent
+        name: nixlbench
+        env:
+        - name: POD_IP
+          valueFrom:
+            fieldRef:
+              fieldPath: status.podIP
+        - name: NIXL_LOG_LEVEL
+          value: INFO
+        - name: UCX_PROTO_INFO
+          value: "y"
+        # UCX logs an error at startup if multi-node NVLink is not available to it.
+        - name: UCX_CUDA_IPC_ENABLE_MNNVL
+          value: "y"
+        command:
+        - /bin/bash
+        - -c
+        - |
+          set -uo pipefail
+          PORT=23456
+          PEER=nixlbench-p7-verarubin-$((1 - JOB_COMPLETION_INDEX)).nixlbench-p7-verarubin
+          # The peer's DNS name resolves once its container is running.
+          # Resolve once and keep the answer: a second lookup can come back empty.
+          until PEER_IP=$(getent hosts "${PEER}" | awk '{print $1}') && [ -n "${PEER_IP}" ]; do sleep 2; done
+          # nixlbench's ASIO runtime: the process that can bind the address listens and becomes
+          # rank 0, the initiator. The other process connects once, without retrying, and becomes
+          # the target. So index 0 uses its own IP, and index 1 starts 5 s later with index 0's IP.
+          if [ "${JOB_COMPLETION_INDEX}" = 0 ]; then
+            ADDR="${POD_IP}"
+          else
+            ADDR="${PEER_IP}"
+          fi
+          for CASE in cudamalloc vmm; do
+            EXTRA=""
+            if [ "${CASE}" = vmm ]; then EXTRA="--enable_vmm"; fi
+            echo "=== case ${CASE}: NVLink counters before"
+            nvidia-smi nvlink -gt d -i 0
+            echo "=== case ${CASE}: nixlbench"
+            # The target connects once and aborts if the initiator is not listening yet. Retry the
+            # same case while it fails within 10 s, so that both pods always run the same case.
+            for ATTEMPT in $(seq 1 30); do
+              START=${SECONDS}
+              nixlbench --runtime_type ASIO --asio_address "${ADDR}" --asio_port "${PORT}" \
+                --backend UCX --initiator_seg_type VRAM --target_seg_type VRAM \
+                --check_consistency ${EXTRA} && break
+              RC=$?
+              if [ "${JOB_COMPLETION_INDEX}" = 0 ] || [ $((SECONDS - START)) -ge 10 ]; then
+                echo "=== case ${CASE}: nixlbench exited with ${RC}"; break
+              fi
+              echo "=== case ${CASE}: initiator not listening yet, attempt ${ATTEMPT}"; sleep 2
+            done
+            echo "=== case ${CASE}: NVLink counters after"
+            nvidia-smi nvlink -gt d -i 0
+          done
+        volumeMounts:
+        - name: shmem
+          mountPath: /dev/shm
+        resources:
+          limits:
+            nvidia.com/gpu: 1
+            memory: 32000Mi
+          requests:
+            nvidia.com/gpu: 1
+            memory: 32000Mi
+          claims:
+          - name: compute-domain-channel
+      resourceClaims:
+      - name: compute-domain-channel
+        resourceClaimTemplateName: nixlbench-p7-verarubin-compute-domain-channel
+      volumes:
+      - name: shmem
+        hostPath:
+          path: /dev/shm
