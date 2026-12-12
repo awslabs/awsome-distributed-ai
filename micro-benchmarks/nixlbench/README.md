@@ -11,7 +11,7 @@ This directory contains a container image, Kubernetes manifests for two paths on
 | [`nixlbench.Dockerfile`](nixlbench.Dockerfile) | Image with nixlbench, the NIXL UCX and LIBFABRIC backends, UCX, and libfabric from the EFA installer |
 | [`kubernetes/nixlbench-efa.yaml`](kubernetes/nixlbench-efa.yaml) | 2 pods on 2 instances, 1 GPU each, over EFA. Runs the LIBFABRIC backend, then the UCX backend. Prints the EFA counters of each node |
 | [`kubernetes/nixlbench-nvlink.yaml`](kubernetes/nixlbench-nvlink.yaml) | 1 pod with 2 GPUs of one instance, over NVLink. Runs the UCX backend. Prints the NVLink counters of both GPUs |
-| [`kubernetes/nixlbench-p7-verarubin.yaml`](kubernetes/nixlbench-p7-verarubin.yaml) | 2 pods on 2 instances of one P7-VeraRubin UltraServer, over multi-node NVLink. Not run yet |
+| [`kubernetes/nixlbench-p7-verarubin.yaml`](kubernetes/nixlbench-p7-verarubin.yaml) | 2 pods on 2 instances of one P7-VeraRubin UltraServer, over multi-node NVLink. Run on two instances, see section 4 |
 
 ## Versions
 
@@ -116,15 +116,15 @@ nixlbench puts its buffer on CUDA device 0 of each process. The manifest starts 
 
 ### 2.3 Running on P7-VeraRubin UltraServers
 
-[`kubernetes/nixlbench-p7-verarubin.yaml`](kubernetes/nixlbench-p7-verarubin.yaml) measures NIXL transfers between two instances of one P7-VeraRubin UltraServer over multi-node NVLink. It has not been run on P7-VeraRubin yet.
+[`kubernetes/nixlbench-p7-verarubin.yaml`](kubernetes/nixlbench-p7-verarubin.yaml) measures NIXL transfers between two instances of one P7-VeraRubin UltraServer over multi-node NVLink. Section 4 says what a run on two `p7n-verarubin.88xlarge` instances showed.
 
-Both `p7-verarubin.88xlarge` and `p7n-verarubin.88xlarge` are arm64, so build the image for arm64 with `docker build --platform linux/arm64`, or build it on an arm64 instance. To compare with a serving engine, set `--build-arg NIXL_VERSION=<tag>` to the NIXL version installed in the engine's image.
+Both `p7-verarubin.88xlarge` and `p7n-verarubin.88xlarge` are arm64, so build the image for arm64 with `docker build --platform linux/arm64`, or build it on an arm64 instance. The image also builds natively with BuildKit in a pod on a `p7n-verarubin.88xlarge` node. To compare with a serving engine, set `--build-arg NIXL_VERSION=<tag>` to the NIXL version installed in the engine's image.
 
 The cluster needs the components that [Use P6e-GB200 UltraServers with Amazon EKS](https://docs.aws.amazon.com/eks/latest/userguide/ml-eks-nvidia-ultraserver.html) describes for multi-node NVLink: the NVIDIA DRA driver with ComputeDomains enabled, which creates the IMEX channel for the pods, and NVIDIA GPU Feature Discovery, which labels each node with its NVLink domain in `nvidia.com/gpu.clique`. The `nccl-tests` P7-VeraRubin example uses the same setup.
 
 The manifest creates a ComputeDomain, a headless Service and an Indexed Job with two pods. Each pod requests one GPU, the ComputeDomain's IMEX channel and no EFA devices. Pod affinity on `nvidia.com/gpu.clique` keeps both pods in one NVLink domain, and pod anti-affinity on `kubernetes.io/hostname` puts them on different instances, so every byte crosses multi-node NVLink or falls back to TCP. UCX has no third path here, because the pods have no EFA devices.
 
-The pods start nixlbench in a fixed order because of how its ASIO runtime pairs the two processes. The process that can bind `--asio_address` listens and becomes rank 0, the initiator ([`asio_runtime.h` L52-L60](https://github.com/ai-dynamo/nixl/blob/cf2461e0efd5839a975d325c92c317b827462745/benchmark/nixlbench/src/runtime/asio_runtime.h#L52-L60), [`worker.cpp` L156-L160](https://github.com/ai-dynamo/nixl/blob/cf2461e0efd5839a975d325c92c317b827462745/benchmark/nixlbench/src/worker/worker.cpp#L156-L160)). The other process connects once, without retrying, and becomes the target. Both sides give up after 25 s ([`asio_runtime.h` L168-L195](https://github.com/ai-dynamo/nixl/blob/cf2461e0efd5839a975d325c92c317b827462745/benchmark/nixlbench/src/runtime/asio_runtime.h#L168-L195)). Each pod first waits until the other pod's DNS name resolves, which happens once its container is running. Index 0 then starts with its own pod IP, and index 1 starts 5 s later with the IP of index 0.
+The pods start nixlbench in a fixed order because of how its ASIO runtime pairs the two processes. The process that can bind `--asio_address` listens and becomes rank 0, the initiator ([`asio_runtime.h` L52-L60](https://github.com/ai-dynamo/nixl/blob/cf2461e0efd5839a975d325c92c317b827462745/benchmark/nixlbench/src/runtime/asio_runtime.h#L52-L60), [`worker.cpp` L156-L160](https://github.com/ai-dynamo/nixl/blob/cf2461e0efd5839a975d325c92c317b827462745/benchmark/nixlbench/src/worker/worker.cpp#L156-L160)). The other process connects once, without retrying, and becomes the target. Both sides give up after 25 s ([`asio_runtime.h` L168-L195](https://github.com/ai-dynamo/nixl/blob/cf2461e0efd5839a975d325c92c317b827462745/benchmark/nixlbench/src/runtime/asio_runtime.h#L168-L195)). Each pod first waits until the other pod's DNS name resolves, which happens once its container is running. Index 0 then starts with its own pod IP, and index 1 connects to the IP of index 0. Index 1 repeats a case while nixlbench fails within 10 s, up to 30 times, because the initiator may not be listening yet. Without the retry the target's first case failed with `Connection refused`, the target moved on to the second case, and the two pods ran different cases against each other. Each pod resolves the peer's name once and reuses the address: in one run a second lookup returned nothing and nixlbench stopped with `Invalid argument`.
 
 Each pod runs two cases in order, and the difference between them is how the GPU buffers are allocated.
 
@@ -133,7 +133,7 @@ Each pod runs two cases in order, and the difference between them is how the GPU
 | `cudamalloc` | none (default) | `cudaMalloc` |
 | `vmm` | `--enable_vmm` | `cuMemCreate` with a fabric handle ([`nixl_worker.cpp` L684-L724](https://github.com/ai-dynamo/nixl/blob/cf2461e0efd5839a975d325c92c317b827462745/benchmark/nixlbench/src/worker/nixl/nixl_worker.cpp#L684-L724)) |
 
-The allocation matters because of how the UCX `cuda_ipc` transport shares GPU memory with a peer. In the UCX source that NIXL v1.6.0 builds against, `cuda_ipc` shares `cudaMalloc` memory through a legacy CUDA IPC handle and `cuMemCreate` memory through a fabric handle ([`cuda_ipc_md.c` L357-L405](https://github.com/openucx/ucx/blob/221bb2a2f70539f9e51bca4a5bff1d88249e2bca/src/uct/cuda/cuda_ipc/cuda_ipc_md.c#L357-L405)). It treats a peer on another host as reachable only when multi-node NVLink is available and both GPUs are in the same NVLink domain. It also requires fabric handle support on both sides when the peer is in another PID namespace, which is always true for two pods ([`cuda_ipc_iface.c` L170-L215](https://github.com/openucx/ucx/blob/221bb2a2f70539f9e51bca4a5bff1d88249e2bca/src/uct/cuda/cuda_ipc/cuda_ipc_iface.c#L170-L215)). From the source, I expect the `vmm` case to go over multi-node NVLink. I expect the `cudamalloc` case either to fall back to TCP or to fail. This manifest is there to check that expectation. If it holds, a serving engine gets multi-node NVLink for KV cache transfer only when its KV cache buffers are allocated with fabric handles.
+The allocation matters because of how the UCX `cuda_ipc` transport shares GPU memory with a peer. In the UCX source that NIXL v1.6.0 builds against, `cuda_ipc` shares `cudaMalloc` memory through a legacy CUDA IPC handle and `cuMemCreate` memory through a fabric handle ([`cuda_ipc_md.c` L357-L405](https://github.com/openucx/ucx/blob/221bb2a2f70539f9e51bca4a5bff1d88249e2bca/src/uct/cuda/cuda_ipc/cuda_ipc_md.c#L357-L405)). It treats a peer on another host as reachable only when multi-node NVLink is available and both GPUs are in the same NVLink domain. It also requires fabric handle support on both sides when the peer is in another PID namespace, which is always true for two pods ([`cuda_ipc_iface.c` L170-L215](https://github.com/openucx/ucx/blob/221bb2a2f70539f9e51bca4a5bff1d88249e2bca/src/uct/cuda/cuda_ipc/cuda_ipc_iface.c#L170-L215)). The source suggests that the `vmm` case goes over multi-node NVLink and that the `cudamalloc` case either falls back to TCP or fails. The measurement on `p7n-verarubin.88xlarge` (section 4) did not confirm the second part: both cases went over multi-node NVLink. The `cudamalloc` case was slower, and UCX reported a different protocol for it.
 
 Run the job and read the initiator's output:
 
@@ -208,6 +208,34 @@ UCX over EFA used the UCX EFA transport (`srd`) with RDMA writes on two EFA devi
 
 With `UCX_TLS=tcp,cuda_copy,self`, UCX used `tcp/eth0` at 1.19 GB/s for 64 MiB, and no EFA counter moved on either node.
 
+### P7-VeraRubin, two instances over multi-node NVLink
+
+Measured on 2026-12-12 on two `p7n-verarubin.88xlarge` instances of one UltraServer with [`kubernetes/nixlbench-p7-verarubin.yaml`](kubernetes/nixlbench-p7-verarubin.yaml): Amazon EKS 1.37, us-east-1, EKS-optimized AL2027 public preview AMI (arm64, NVIDIA, 64 KB pages), kernel 7.3.5, NVIDIA driver 620.70.10, NVIDIA GPU Operator v26.7.3, NVIDIA DRA driver 0.5.1. The image was built from this Dockerfile for arm64 with the default `NIXL_VERSION=v1.6.0` (UCX 1.23.0). One GPU per pod, default sweep, 1 thread, `--check_consistency`, WRITE, five runs.
+
+- Both cases went over multi-node NVLink. In both, the NVLink counters grew by 11,592,663,040 bytes of `Data Tx` on the initiator's GPU and the same `Data Rx` on the target's GPU, which is the byte count of the sweep. UCX did not log `multi-node NVLINK support is requested but not supported`.
+- The `cudamalloc` case was slower than the `vmm` case at every block size.
+- The bandwidth varies a lot between runs. Run the job several times before you compare two settings.
+- The first run with an earlier version of the manifest paired different cases in the two pods (section 2.3), so its output was not usable.
+
+UCX selection for the GPU-to-GPU write (`UCX_PROTO_INFO=y`), `vmm` case:
+
+```text
+| initiator inter-node cfg#2                                           |
+| remote memory write by ucp_put*(multi) from cuda/GPU0 to cuda/dev[0] |
+| 0..inf | zero-copy   | cuda_ipc/cuda                                 |
+```
+
+`cudamalloc` case:
+
+```text
+| initiator inter-node cfg#2                                                                                      |
+| remote memory write by ucp_put*(multi) from cuda/GPU0 to cuda                                                   |
+|        1..16M | (?) rndv using zero-copy flushed write to remote, cuda_copy, frag cuda          | cuda_ipc/cuda |
+| 16777217..inf | (?) rndv using pipeline zero-copy flushed write to remote, cuda_copy, frag cuda | cuda_ipc/cuda |
+```
+
+In the `vmm` case UCX knows the remote GPU (`cuda/dev[0]`) and writes directly. In the `cudamalloc` case the remote device is not named, and UCX uses a rendezvous protocol whose description includes `cuda_copy, frag cuda` on the `cuda_ipc` lane. Why the two allocations get different protocols has not been traced in the UCX source.
+
 ### Threads
 
 nixlbench `--num_threads` and vLLM's `num_threads` are different settings ([`nixl_worker.cpp` L200-L251](https://github.com/ai-dynamo/nixl/blob/cf2461e0efd5839a975d325c92c317b827462745/benchmark/nixlbench/src/worker/nixl/nixl_worker.cpp#L200-L251)).
@@ -236,13 +264,41 @@ More benchmark threads help small blocks, because more requests are in flight. F
 6. Set `UCX_PROTO_INFO=y` in the engine's pods too, and compare the transport in its log with the transport in nixlbench's log.
 7. Divide the engine's KV bytes per request by its transfer time, and compare with nixlbench's bandwidth for the same descriptor size and count. If nixlbench is fast on the same path and the engine is slow, the transfer path is not the bottleneck.
 
+### 5.1 Python benchmark matched to vLLM's `NixlConnector`
+
+nixlbench runs one process per pod and posts neighbouring blocks. [`kv-transfer-python/`](kv-transfer-python) does what vLLM does for one request with tensor parallelism, using the `nixl` Python wheel of the serving image, so it also measures the UCX build that the serving engine really uses.
+
+- Each pod runs `GPUS` processes with one GPU and one NIXL agent each, like vLLM's tensor-parallel ranks. Rank r on the initiator reads from rank r on the target, and all ranks start together.
+- The agent settings are vLLM's: progress thread on, `num_threads`, telemetry on.
+- Each read is a prepared transfer with a notification (`prep_xfer_dlist`, `make_prepped_xfer`, `transfer`), polled with `check_xfer_state`, and timed by wall clock and by NIXL's telemetry.
+- The pieces are separated by gaps, so NIXL cannot merge them and the posted piece count is the real one.
+- It prints the NVLink counters before and after, and with `UCX_PROTO_INFO=used` UCX prints how many operations used each protocol.
+
+```bash
+cd kv-transfer-python
+IMAGE=<serving image with the nixl wheel and torch> ./run.sh together
+IMAGE=<...> GPUS=1 ./run.sh one-rank
+IMAGE=<...> ./run.sh serial SERIAL=1
+kubectl delete pod nixl-target nixl-initiator && kubectl delete computedomain nixl-kv-bench && kubectl delete configmap nixl-kv-bench
+```
+
+Delete the pods before the ComputeDomain. `run.sh` uses the current kubectl context and namespace, and saves the log of both pods in the current directory.
+
+What it showed on the two `p7n-verarubin.88xlarge` instances above with `nvcr.io/nvidia/ai-dynamo/vllm-runtime:1.7.1` (NIXL 1.5.0 wheel), READ, GPU to GPU across instances:
+
+- The time follows the piece count, not the bytes: the same number of pieces takes the same time for different totals.
+- Concurrent rank pairs slow each other down. Four pairs started together take several times longer than the same four pairs taking turns (`SERIAL=1`). What they contend on has not been found. `NIXL_THREADS` 0 or 8 and `POLL_MS=1` did not change it.
+- The benchmark reproduced the KV transfer time of vLLM v0.35.0 in the same image for the same bytes and piece count, so the time is spent in the NIXL and UCX path, not in vLLM's own code.
+- With this image's UCX, a GPU-to-GPU READ of up to 524,288 bytes goes over `tcp/eth0`, and only larger pieces use `cuda_ipc`. vLLM posts one piece per layer and run of neighbouring KV blocks, so with the default `--block-size 16` most pieces are far below that and travel over TCP. `UCX_RNDV_SCHEME=get_zcopy` lowered the boundary to 150,457 bytes, but did not remove the slowdown between concurrent ranks.
+- The growth of the NVLink counters matched the bytes of the pieces above 512 KiB.
+
 ## 6. Known issues
 
 - UCX over EFA stages GPU memory through host memory, so use the LIBFABRIC backend on EFA. UCX probes dmabuf support with `ibv_reg_dmabuf_mr` and the access flags `UCT_IB_MEM_ACCESS_FLAGS`, which include remote atomics ([`ib_md.c` L1337-L1361](https://github.com/openucx/ucx/blob/221bb2a2f70539f9e51bca4a5bff1d88249e2bca/src/uct/ib/base/ib_md.c#L1337-L1361)). On `p6-b200.48xlarge` (EFA driver 3.3.1g) that call returned `EOPNOTSUPP`, while the same call without remote atomics returned `EBADF` (dmabuf supported). `ucx_info -d` then lists only `host` memory for the EFA memory domains. UCX reached 14.8 GB/s at 64 MiB, and 2 to 5 GB/s for batches of 64 KiB to 256 KiB descriptors, against 45 to 49 GB/s for LIBFABRIC.
 - `--enable_vmm` needs an IMEX channel. Without one, `cuMemCreate` with a fabric handle fails with CUDA error 800.
-- Two pods on one instance do not get `cuda_ipc` for `cudaMalloc` buffers (section 2.2).
+- Two pods on one instance do not get `cuda_ipc` for `cudaMalloc` buffers (section 2.2). Two pods on two `p7n-verarubin.88xlarge` instances with an IMEX channel do (section 4).
 - Do not set `UCX_RNDV_THRESH`. NIXL sets it to `inf`. Any other value, with NIXL's default peer error handling, makes UCX require memory invalidation support that the EFA transport does not have.
-- The initiator must start first and the target must connect within 25 s. If the target's log ends with `ASIO Connection failed`, start the pods again.
+- The initiator must start first and the target must connect within 25 s. If the target's log ends with `ASIO Connection failed`, start the pods again. The P7-VeraRubin manifest retries on the target instead (section 2.3). When a pod runs several cases, check that both pods ran the same case: a target that skips a failed case pairs with the initiator's previous case.
 - `NIXL_VERSION` must be `v1.1.0` or later (ASIO runtime).
 - Do not set `NIXL_VERSION` to v1.2.0, v1.3.0 or v1.3.1 for LIBFABRIC. These releases batch writes with `FI_MORE` ([#1626](https://github.com/ai-dynamo/nixl/pull/1626)) and can leave a batch unsubmitted until later traffic on the same EFA device, which makes KV transfers hang or take minutes. [#1966](https://github.com/ai-dynamo/nixl/pull/1966) fixed it in v1.3.2, v1.4.0 and later.
 - For LIBFABRIC on GB200 and other systems that register GPU memory through dmabuf, use EFA installer 1.49.0 or later (libfabric 2.4.0amzn5.0 or later). Older libfabric failed to register GPU memory ([#1609](https://github.com/ai-dynamo/nixl/issues/1609)). The image uses EFA installer 1.52.0.

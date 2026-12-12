@@ -99,25 +99,35 @@ spec:
           PORT=23456
           PEER=nixlbench-p7-verarubin-$((1 - JOB_COMPLETION_INDEX)).nixlbench-p7-verarubin
           # The peer's DNS name resolves once its container is running.
-          until getent hosts "${PEER}" > /dev/null; do sleep 2; done
+          # Resolve once and keep the answer: a second lookup can come back empty.
+          until PEER_IP=$(getent hosts "${PEER}" | awk '{print $1}') && [ -n "${PEER_IP}" ]; do sleep 2; done
           # nixlbench's ASIO runtime: the process that can bind the address listens and becomes
           # rank 0, the initiator. The other process connects once, without retrying, and becomes
           # the target. So index 0 uses its own IP, and index 1 starts 5 s later with index 0's IP.
           if [ "${JOB_COMPLETION_INDEX}" = 0 ]; then
             ADDR="${POD_IP}"
           else
-            ADDR=$(getent hosts "${PEER}" | awk '{print $1}')
+            ADDR="${PEER_IP}"
           fi
           for CASE in cudamalloc vmm; do
             EXTRA=""
             if [ "${CASE}" = vmm ]; then EXTRA="--enable_vmm"; fi
-            if [ "${JOB_COMPLETION_INDEX}" = 1 ]; then sleep 5; fi
             echo "=== case ${CASE}: NVLink counters before"
             nvidia-smi nvlink -gt d -i 0
             echo "=== case ${CASE}: nixlbench"
-            nixlbench --runtime_type ASIO --asio_address "${ADDR}" --asio_port "${PORT}" \
-              --backend UCX --initiator_seg_type VRAM --target_seg_type VRAM \
-              --check_consistency ${EXTRA} || echo "=== case ${CASE}: nixlbench exited with $?"
+            # The target connects once and aborts if the initiator is not listening yet. Retry the
+            # same case while it fails within 10 s, so that both pods always run the same case.
+            for ATTEMPT in $(seq 1 30); do
+              START=${SECONDS}
+              nixlbench --runtime_type ASIO --asio_address "${ADDR}" --asio_port "${PORT}" \
+                --backend UCX --initiator_seg_type VRAM --target_seg_type VRAM \
+                --check_consistency ${EXTRA} && break
+              RC=$?
+              if [ "${JOB_COMPLETION_INDEX}" = 0 ] || [ $((SECONDS - START)) -ge 10 ]; then
+                echo "=== case ${CASE}: nixlbench exited with ${RC}"; break
+              fi
+              echo "=== case ${CASE}: initiator not listening yet, attempt ${ATTEMPT}"; sleep 2
+            done
             echo "=== case ${CASE}: NVLink counters after"
             nvidia-smi nvlink -gt d -i 0
           done
