@@ -2,7 +2,10 @@
 # 18 instances x 4 Rubin GPUs = 72 GPUs, 1 rank per GPU. The workers select either
 # p7-verarubin.88xlarge (u-p7-verarubinx72) or p7n-verarubin.88xlarge (u-p7n-verarubinx72).
 # All 72 GPUs are in one NVLink domain, so the job requests no EFA devices. NCCL_MNNVL_ENABLE=1
-# makes NCCL initialization fail if multi-node NVLink cannot be used, instead of running over sockets.
+# asks for multi-node NVLink. The NCCL documentation says that initialization then fails if it
+# cannot be used, but in a test with NCCL 2.32.7-1 the job ran over sockets without the IMEX
+# channel: check the log for "nNodes 1 ... MNNVL 1". To stop a running job, delete the MPIJob and
+# wait for its pods to go before deleting the ComputeDomain.
 # Requires the NVIDIA DRA driver with ComputeDomains enabled and GPU Feature Discovery for the
 # nvidia.com/gpu.clique label. Set both image fields to an arm64 or multi-arch image built from
 # nccl-tests.Dockerfile with CUDA 13.5.0 or later.
