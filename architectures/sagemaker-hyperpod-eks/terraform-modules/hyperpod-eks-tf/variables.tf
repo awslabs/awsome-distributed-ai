@@ -331,7 +331,7 @@ variable "helm_release_name_hpio" {
 variable "helm_repo_revision" {
   description = "Git revision for normal mode"
   type        = string
-  default     = "bb6a9f9534217c55a5806ae968e1dd8b285d4b8c"
+  default     = "1183324bd804d9d1d47005057480ec6d1d08eed8"
 }
 
 variable "helm_repo_revision_rig" {

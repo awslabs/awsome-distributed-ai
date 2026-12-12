@@ -71,6 +71,47 @@ When prompted to confirm, type `yes` and press enter.
 
 You can also run `terraform apply` with the `-auto-approve` flag to avoid being prompted for confirmation, but use with caution to avoid unintended changes to your infrastructure.
 
+### Upgrading an Existing Deployment
+
+Helm installs the CRDs in a chart's `crds/` directory only on the first install of a release, never
+on an upgrade. Apply the CRDs yourself before `terraform apply` in either of these cases:
+
+- You set `enable_gpu_operator = true` on a deployment whose `hyperpod-dependencies` release was
+  first installed with it set to `false` (the default). Without the CRDs the upgrade fails with
+  `no matches for kind "ClusterPolicy" in version "nvidia.com/v1"`.
+- You move an existing deployment to a newer `helm_repo_revision` that adds the HyperPod
+  Kubernetes resource monitor. Without its CRD the upgrade skips the `HyperPodKRMAConfig` object.
+
+If your `/tmp/helm-repo` clone is older than the `helm_repo_revision` you are moving to, fetch first
+so Terraform can check that revision out:
+
+```bash
+git -C /tmp/helm-repo fetch origin
+```
+
+Apply the NVIDIA GPU Operator and Node Feature Discovery CRDs. Match `--version` to the
+`gpu-operator` dependency in
+`/tmp/helm-repo/helm_chart/HyperPodHelmChart/charts/gpu-operator/Chart.yaml` at your
+`helm_repo_revision`:
+
+```bash
+helm show crds gpu-operator --repo https://helm.ngc.nvidia.com/nvidia --version v26.7.0 \
+  | kubectl apply --server-side -f -
+```
+
+Apply the resource monitor CRD from the chart at your `helm_repo_revision`:
+
+```bash
+export HELM_REPO_REVISION=1183324bd804d9d1d47005057480ec6d1d08eed8 # your helm_repo_revision
+git -C /tmp/helm-repo show \
+  ${HELM_REPO_REVISION}:helm_chart/HyperPodHelmChart/charts/hyperpod-kubernetes-resource-monitor/crds/sagemaker.amazonaws.com_hyperpodkrmaconfigs.yaml \
+  | kubectl apply --server-side -f -
+```
+
+Then run `terraform apply` as usual. Don't uninstall and reinstall `hyperpod-dependencies` to pick up
+the CRDs. That also removes everything else in the release, including the `aws-hyperpod` namespace
+that the deep health check creates.
+
 ---
 
 ## Environment Variables
@@ -126,6 +167,15 @@ Or for RIG deployments:
 
 ```bash
 terraform plan -destroy -var-file=rig_custom.tfvars
+```
+
+If you deployed with `enable_gpu_operator = true`, uninstall the `hyperpod-dependencies` release
+first, while the HyperPod nodes still exist. The GPU Operator chart runs pre-delete and post-delete
+hook Jobs that need a node to run on. `terraform destroy` deletes the HyperPod nodes before the
+release, so the hooks would never be scheduled and the uninstall would time out:
+
+```bash
+helm uninstall hyperpod-dependencies -n kube-system --timeout 10m
 ```
 
 Once you've validated the changes, you can proceed to destroy the resources:
@@ -356,6 +406,12 @@ cp -r sagemaker-hyperpod-cli /tmp/helm-repo
 - **Step 7**: Stages the updated Helm chart where Terraform expects it
 
 **Important**: All commands should be run from the `hyperpod-eks-tf` directory so the scripts can find the configuration files.
+
+**GPU Operator**: With `enable_gpu_operator = true`, Terraform runs `helm dependency update` on
+`charts/gpu-operator` during every apply that changes the release. This fetches the NVIDIA chart
+from `https://helm.ngc.nvidia.com/nvidia`, so the machine running Terraform needs to reach that
+URL. Pre-staging the chart archive in the clone isn't enough, because `helm dependency update` still
+contacts the repository. With `enable_gpu_operator = false` the step is skipped.
 
 #### Deployment Configuration
 
