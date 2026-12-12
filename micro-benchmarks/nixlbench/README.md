@@ -62,7 +62,7 @@ To compare with a serving engine, build nixlbench from the same NIXL release as 
 docker run --rm --entrypoint pip <serving-image> list 2>/dev/null | grep -i nixl
 ```
 
-NVIDIA Dynamo also declares it in `container/context.yaml` (`nixl_ref`). Dynamo v1.7.1 uses NIXL v1.5.0. Then set `NIXL_VERSION` to that tag. The PyPI NIXL wheels bundle their own UCX, so also set `UCX_REF` to the UCX commit of that release. NIXL v1.5.0 wheels contain UCX commit `65e342a8`:
+In NVIDIA Dynamo, the `vllm` and `sglang` extras of `pyproject.toml` pin the NIXL wheel. Dynamo v1.7.1 pins `nixl[cu13]==1.5.0` in both ([`pyproject.toml` L69 and L87](https://github.com/ai-dynamo/dynamo/blob/c3420db28514c60335e7bb1dc514f084bf2c51c3/pyproject.toml#L67-L87)). Set `NIXL_VERSION` to the matching tag. The PyPI NIXL wheels bundle their own UCX, so also set `UCX_REF` to the UCX commit in that release's wheels. The NIXL v1.5.0 wheels contain UCX commit `65e342a8`:
 
 ```bash
 docker build -f nixlbench.Dockerfile \
@@ -150,6 +150,7 @@ Check three things in the logs of each case to see which path carried the bytes:
 - The UCX protocol lines (`UCX_PROTO_INFO=y`) name the transport, for example `cuda_ipc` for NVLink or `tcp` for the fallback.
 - The NVLink counters that `nvidia-smi nvlink -gt d` prints before and after the case grow by about the transferred bytes when the data went over NVLink, and stay flat when it went over TCP.
 - `UCX_CUDA_IPC_ENABLE_MNNVL=y` makes UCX log `multi-node NVLINK support is requested but not supported` when it cannot use multi-node NVLink, for example when the IMEX channel is missing ([`cuda_ipc_md.c` L822-L891](https://github.com/openucx/ucx/blob/221bb2a2f70539f9e51bca4a5bff1d88249e2bca/src/uct/cuda/cuda_ipc/cuda_ipc_md.c#L822-L891)). Unlike `NCCL_MNNVL_ENABLE=1` in the `nccl-tests` example, this setting does not stop the run, so check the first two items as well.
+- If the `vmm` case prints `Failed to create allocation (Error code: 800 - operation not permitted)`, the pod has no IMEX channel. Check that the ComputeDomain is ready and that the pod's resource claim is allocated. The same error appears on `p6-b200.48xlarge`, which has no IMEX channel (section 2.2).
 
 ## 3. Tell which path carried the bytes
 
