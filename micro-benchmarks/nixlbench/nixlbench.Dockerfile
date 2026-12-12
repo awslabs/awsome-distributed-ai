@@ -66,12 +66,14 @@ RUN git clone -b ${GDRCOPY_VERSION} --depth 1 https://github.com/NVIDIA/gdrcopy.
 ## EFA installer: rdma-core with the EFA provider and libfabric in /opt/amazon/efa.
 # --disable-ngc: on an nvcr.io/nvidia/cuda base the installer can detect an NGC
 # container and skip rdma-core, which this image needs for libibverbs and efadv.
-RUN cd /tmp \
+# The installer pulls its third-party dependencies with apt, so refresh the lists first.
+RUN apt-get update -y \
+    && cd /tmp \
     && curl -fsSLO https://efa-installer.amazonaws.com/aws-efa-installer-${EFA_INSTALLER_VERSION}.tar.gz \
     && tar -xf aws-efa-installer-${EFA_INSTALLER_VERSION}.tar.gz \
     && cd aws-efa-installer \
     && ./efa_installer.sh -y --skip-kmod --skip-limit-conf --no-verify --skip-mpi --skip-plugin --disable-ngc \
-    && cd / && rm -rf /tmp/aws-efa-installer* \
+    && cd / && rm -rf /tmp/aws-efa-installer* /var/lib/apt/lists/* \
     && ldconfig
 
 #################################################
@@ -136,8 +138,10 @@ ENV NIXL_VERSION=${NIXL_VERSION} \
     EFA_INSTALLER_VERSION=${EFA_INSTALLER_VERSION}
 
 # Fail the build if nixlbench, either network plugin, or a shared library is missing.
+# libcuda.so.1 comes from the host driver at run time, so it is not in the image.
 RUN P=/usr/local/nixl/lib/$(gcc -dumpmachine)/plugins \
     && ls ${P}/libplugin_UCX.so ${P}/libplugin_LIBFABRIC.so \
-    && ! ldd /usr/local/nixlbench/bin/nixlbench ${P}/libplugin_UCX.so ${P}/libplugin_LIBFABRIC.so | grep "not found" \
+    && ! ldd /usr/local/nixlbench/bin/nixlbench ${P}/libplugin_UCX.so ${P}/libplugin_LIBFABRIC.so \
+        | grep "not found" | grep -v "libcuda.so.1" \
     && ucx_info -v \
     && fi_info --version
