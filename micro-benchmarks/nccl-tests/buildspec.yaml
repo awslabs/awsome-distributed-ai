@@ -6,7 +6,7 @@ env:
     GDRCOPY_VERSION: "v2.6"
     EFA_INSTALLER_VERSION: "1.52.0"
     AWS_OFI_NCCL_VERSION: "v1.23.0"
-    NCCL_VERSION: "v2.32.6-1"
+    NCCL_VERSION: "v2.32.7-1"
     NCCL_TESTS_VERSION: "v2.20.0"
   exported-variables:
     - CUDA_VERSION

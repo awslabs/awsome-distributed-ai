@@ -1,0 +1,120 @@
+# MPIJob for all_reduce_perf over multi-node NVLink in one P7-VeraRubin UltraServer:
+# 18 instances x 4 Rubin GPUs = 72 GPUs, 1 rank per GPU. The workers select either
+# p7-verarubin.88xlarge (u-p7-verarubinx72) or p7n-verarubin.88xlarge (u-p7n-verarubinx72).
+# All 72 GPUs are in one NVLink domain, so the job requests no EFA devices. NCCL_MNNVL_ENABLE=1
+# makes NCCL initialization fail if multi-node NVLink cannot be used, instead of running over sockets.
+# Requires the NVIDIA DRA driver with ComputeDomains enabled and GPU Feature Discovery for the
+# nvidia.com/gpu.clique label. Set both image fields to an arm64 or multi-arch image built from
+# nccl-tests.Dockerfile with CUDA 13.5.0 or later.
+---
+apiVersion: resource.nvidia.com/v1beta1
+kind: ComputeDomain
+metadata:
+  name: nccl-tests-p7-verarubin-compute-domain
+spec:
+  numNodes: 0
+  channel:
+    resourceClaimTemplate:
+      name: nccl-tests-p7-verarubin-compute-domain-channel
+---
+apiVersion: kubeflow.org/v2beta1
+kind: MPIJob
+metadata:
+  name: nccl-tests-p7-verarubin
+spec:
+  runPolicy:
+    cleanPodPolicy: Running
+    backoffLimit: 20
+  slotsPerWorker: 4
+  mpiReplicaSpecs:
+    Launcher:
+      replicas: 1
+      template:
+        spec:
+          restartPolicy: OnFailure
+          nodeSelector:
+            kubernetes.io/arch: arm64
+          containers:
+          - image: <account>.dkr.ecr.<region>.amazonaws.com/<image>:<tag>
+            imagePullPolicy: IfNotPresent
+            name: test-nccl-launcher
+            command:
+            - /opt/amazon/openmpi/bin/mpirun
+            - --allow-run-as-root
+            - --tag-output
+            - -np
+            - "72"
+            - -N
+            - "4"
+            - --bind-to
+            - none
+            - -x
+            - PATH
+            - -x
+            - LD_LIBRARY_PATH
+            - -x
+            - NCCL_DEBUG=INFO
+            - -x
+            - NCCL_MNNVL_ENABLE=1
+            - /opt/nccl-tests/build/all_reduce_perf
+            - -b
+            - "8"
+            - -e
+            - "16G"
+            - -f
+            - "2"
+            - -g
+            - "1"
+            - -c
+            - "1"
+            - -n
+            - "100"
+    Worker:
+      replicas: 18
+      template:
+        metadata:
+          labels:
+            nccl-tests-replica: mpi-worker
+        spec:
+          affinity:
+            nodeAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                nodeSelectorTerms:
+                - matchExpressions:
+                  - key: node.kubernetes.io/instance-type
+                    operator: In
+                    values:
+                    - p7-verarubin.88xlarge
+                    - p7n-verarubin.88xlarge
+            podAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+              - labelSelector:
+                  matchExpressions:
+                  - key: nccl-tests-replica
+                    operator: In
+                    values:
+                    - mpi-worker
+                topologyKey: nvidia.com/gpu.clique
+          containers:
+          - image: <account>.dkr.ecr.<region>.amazonaws.com/<image>:<tag>
+            imagePullPolicy: IfNotPresent
+            name: nccl-tests-worker
+            volumeMounts:
+            - name: shmem
+              mountPath: /dev/shm
+            resources:
+              limits:
+                nvidia.com/gpu: 4
+                memory: 32000Mi
+              requests:
+                nvidia.com/gpu: 4
+                memory: 32000Mi
+              claims:
+              - name: compute-domain-channel
+          resourceClaims:
+          - name: compute-domain-channel
+            resourceClaimTemplateName: nccl-tests-p7-verarubin-compute-domain-channel
+          volumes:
+          - name: shmem
+            hostPath:
+              path: /dev/shm

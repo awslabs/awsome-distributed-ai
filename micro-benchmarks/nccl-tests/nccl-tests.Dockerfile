@@ -7,7 +7,7 @@ ARG GDRCOPY_VERSION=v2.6
 ARG EFA_INSTALLER_VERSION=1.52.0
 # aws-ofi-nccl version bundled by the EFA installer; checked after install.
 ARG AWS_OFI_NCCL_VERSION=v1.23.0
-ARG NCCL_VERSION=v2.32.6-1
+ARG NCCL_VERSION=v2.32.7-1
 ARG NCCL_TESTS_VERSION=v2.20.0
 
 RUN apt-get update -y && apt-get upgrade -y
