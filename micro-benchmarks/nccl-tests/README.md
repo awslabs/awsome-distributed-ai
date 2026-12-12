@@ -33,27 +33,27 @@ For deployment options, see [Kubeflow MPI Operator](https://github.com/kubeflow/
 
 The NCCL tests are packaged in a container.
 
-The container pins the following mutually compatible release set. EFA installer 1.50.0 bundles aws-ofi-nccl 1.21.1 and libfabric 2.6.0amzn1.0; the [aws-ofi-nccl 1.21.1 release notes](https://github.com/aws/aws-ofi-nccl/releases/tag/v1.21.1) identify NCCL 2.31.2-1 as its tested NCCL release, and the [EFA installer 1.50.0 release notes](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/efa-changelog.html) identify the bundled plugin version.
+The container pins the following release set. EFA installer 1.52.0 bundles aws-ofi-nccl 1.23.0 and libfabric 2.7.0amzn4.0, as the [EFA installer 1.52.0 release notes](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/efa-changelog.html) state. The [aws-ofi-nccl 1.23.0 release notes](https://github.com/aws/aws-ofi-nccl/releases/tag/v1.23.0) name NCCL 2.32.6-1 and libfabric 2.7.0amzn4.0 as its tested releases and support NCCL 2.17.1 and later. The image uses NCCL 2.32.7-1, the next patch release, because the [NCCL 2.32.7-1 release notes](https://github.com/NVIDIA/nccl/releases/tag/v2.32.7-1) add AllGather and ReduceScatter tuning for Vera Rubin and fix reduced NVLSTree performance on Vera Rubin systems with merged NICs.
 
 > | Variable              | Default     | Repository                                                                                  |
 > |-----------------------|-------------|---------------------------------------------------------------------------------------------|
-> |`CUDA_VERSION`         | `13.1.2`    | [CUDA container tag](https://catalog.ngc.nvidia.com/orgs/nvidia/containers/cuda/tags)       |
+> |`CUDA_VERSION`         | `13.5.0`    | [CUDA container tag](https://catalog.ngc.nvidia.com/orgs/nvidia/containers/cuda/tags)       |
 > |`GDRCOPY_VERSION`      | `v2.6`      | [GDRCopy v2.6](https://github.com/NVIDIA/gdrcopy/releases/tag/v2.6)                         |
-> |`EFA_INSTALLER_VERSION`| `1.50.0`    | [EFA release notes](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/efa-changelog.html) |
-> |aws-ofi-nccl           | `v1.21.1`   | [aws-ofi-nccl v1.21.1](https://github.com/aws/aws-ofi-nccl/releases/tag/v1.21.1), bundled by EFA installer 1.50.0 |
-> |`NCCL_VERSION`         | `v2.31.2-1` | [NCCL v2.31.2-1](https://github.com/NVIDIA/nccl/releases/tag/v2.31.2-1)                     |
+> |`EFA_INSTALLER_VERSION`| `1.52.0`    | [EFA release notes](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/efa-changelog.html) |
+> |`AWS_OFI_NCCL_VERSION` | `v1.23.0`   | [aws-ofi-nccl v1.23.0](https://github.com/aws/aws-ofi-nccl/releases/tag/v1.23.0), bundled by EFA installer 1.52.0 |
+> |`NCCL_VERSION`         | `v2.32.7-1` | [NCCL v2.32.7-1](https://github.com/NVIDIA/nccl/releases/tag/v2.32.7-1)                     |
 > |`NCCL_TESTS_VERSION`   | `v2.20.0`   | [nccl-tests v2.20.0](https://github.com/NVIDIA/nccl-tests/releases/tag/v2.20.0)             |
 
-The image is built with `NVCC_GENCODE` covering `sm_80`, `sm_86`, `sm_89`, `sm_90`, `sm_100`, `sm_103`, and `sm_120`, which provides native binaries for A100, RTX 30/Ada/Lovelace, H100/H200, B200/GB200, B300/GB300, G7 (RTX PRO 4500 Blackwell Server Edition), and G7e (RTX PRO 6000 Blackwell Server Edition). PTX is not embedded; add a new architecture to both `NVCC_GENCODE` lines in `nccl-tests.Dockerfile` before targeting it.
+The image is built with `NVCC_GENCODE` covering `sm_80`, `sm_86`, `sm_89`, `sm_90`, `sm_100`, `sm_103`, `sm_107`, and `sm_120`, which provides native binaries for A100, RTX 30/Ada/Lovelace, H100/H200, B200/GB200, B300/GB300, Rubin (P7-Rubin and P7-VeraRubin), G7 (RTX PRO 4500 Blackwell Server Edition), and G7e (RTX PRO 6000 Blackwell Server Edition). PTX is not embedded; add a new architecture to both `NVCC_GENCODE` lines in `nccl-tests.Dockerfile` before targeting it.
 
 Set the pinned versions and image tag from the `micro-benchmarks/nccl-tests` directory:
 
 ```bash
-CUDA_VERSION=13.1.2
+CUDA_VERSION=13.5.0
 GDRCOPY_VERSION=v2.6
-EFA_INSTALLER_VERSION=1.50.0
-AWS_OFI_NCCL_VERSION=v1.21.1
-NCCL_VERSION=v2.31.2-1
+EFA_INSTALLER_VERSION=1.52.0
+AWS_OFI_NCCL_VERSION=v1.23.0
+NCCL_VERSION=v2.32.7-1
 NCCL_TESTS_VERSION=v2.20.0
 TAG="cuda${CUDA_VERSION}-efa${EFA_INSTALLER_VERSION}-ofi${AWS_OFI_NCCL_VERSION}-nccl${NCCL_VERSION}-tests${NCCL_TESTS_VERSION}"
 CONTAINER_IMAGE_NAME_TAG="nccl-tests:${TAG}"
@@ -70,21 +70,22 @@ Build the container locally with the commands below, or use the matching pinned 
           --build-arg="CUDA_VERSION=${CUDA_VERSION}" \
           --build-arg="GDRCOPY_VERSION=${GDRCOPY_VERSION}" \
           --build-arg="EFA_INSTALLER_VERSION=${EFA_INSTALLER_VERSION}" \
+          --build-arg="AWS_OFI_NCCL_VERSION=${AWS_OFI_NCCL_VERSION}" \
           --build-arg="NCCL_VERSION=${NCCL_VERSION}" \
           --build-arg="NCCL_TESTS_VERSION=${NCCL_TESTS_VERSION}" \
           -t ${CONTAINER_IMAGE_NAME_TAG} \
           .
    ```
 
-   Note: If you are using an arm64 platform (like p6e-gb200.36xlarge, or any ultraserver comprised of that instance, for example), pass in `--platform=linux/arm64` into the `docker build` command above. Or, just build your image directly on an `arm64` based instance!
+   Note: If you are using an arm64 platform (like p6e-gb200.36xlarge, p7-verarubin.88xlarge, p7n-verarubin.88xlarge, or any ultraserver comprised of these instances, for example), pass in `--platform=linux/arm64` into the `docker build` command above. Or, just build your image directly on an `arm64` based instance!
 
 1. Once the container image is prepared, you can check if it is present with `docker images`. You should see an output similar to this one:
 
    ```
    REPOSITORY               TAG                        IMAGE ID       CREATED         SIZE
-   nccl-tests               cuda13.1.2-efa1.50.0-ofiv1.21.1-ncclv2.31.2-1-testsv2.20.0   <image-id>   <created>   <size>
+   nccl-tests               cuda13.5.0-efa1.52.0-ofiv1.23.0-ncclv2.32.7-1-testsv2.20.0   <image-id>   <created>   <size>
    ...
-   nvcr.io/nvidia/cuda      13.1.2-devel-ubuntu22.04   <image-id>   <created>   <size>
+   nvcr.io/nvidia/cuda      13.5.0-devel-ubuntu22.04   <image-id>   <created>   <size>
    ```
 
 ### Slurm
@@ -251,13 +252,13 @@ To change the type of collective to test, modify the line with `srun` in the fil
 
    - `slotsPerWorker: 8`: set to the number of GPUs per node in your cluster
    - `<account>.dkr.ecr.<region>.amazonaws.com/<image>:<tag>`: set to your container image URI. You may specify the public ECR image instead as `image: public.ecr.aws/hpc-cloud/nccl-tests:<tag>`. Note: change both locations in the file. You may use `echo ${CONTAINER_IMAGE_NAME_TAG}` to print the image URI.
-   - `-np 16`: set `-np` to `number_of_worker_nodes * number_of_gpus_per_node`. For other `mpirun` parameters, see the [aws-ofi-nccl v1.21.1 EFA environment variables](https://github.com/aws/aws-ofi-nccl/blob/v1.21.1/doc/efa-env-var.md).
+   - `-np 16`: set `-np` to `number_of_worker_nodes * number_of_gpus_per_node`. For other `mpirun` parameters, see the [aws-ofi-nccl v1.23.0 EFA environment variables](https://github.com/aws/aws-ofi-nccl/blob/v1.23.0/doc/efa-env-var.md).
    - `replicas: 2`: set to number of worker pods you would like the test to run on. This must be less than or eaqual to the number of nodes in your cluster.
    - `node.kubernetes.io/instance-type: "p5.48xlarge"`: set to the instance type of the nodes in your cluster against which you would like the nccl test to be run
    - `nvidia.com/gpu: 8`: set to the number of GPUs per node in your cluster, adjust in both the limits and requests section
    - `vpc.amazonaws.com/efa: 32`: set to the number of EFA adapters per node in your cluster, adjust in both the limits and requests section
 
-   Please note that the current default settings have been specified for instance type p5.48xlarge. Only the image URI is required to be set for running the test on this instance type.
+   Please note that the current default settings have been specified for instance type p5.48xlarge. Only the image URI is required to be set for running the test on this instance type. For p7-rubin.48xlarge, use `kubernetes/nccl-tests-p7-rubin.yaml` instead; see [Running on p7-rubin.48xlarge](#running-on-p7-rubin48xlarge). For P7-VeraRubin UltraServers, use `kubernetes/nccl-tests-p7-verarubin.yaml`; see [Running on P7-VeraRubin UltraServers](#running-on-p7-verarubin-ultraservers).
    The current manifest executes the `all_reduce_perf` test. If you wish to execute other NCCL tests, change the section between lines 59 and 73 in this MPIJob manifest file.
 
 2. Apply the MPIJob manifest to the cluster
@@ -330,6 +331,72 @@ To run a multi-node job on instances under one bottom-layer network node, add th
 Required pod affinity on the same label instead can leave workers `Pending`: the scheduler places the first worker before the others exist, possibly on a node whose network node has no other free node.
 
 [`kubernetes/efa-latency/`](kubernetes/efa-latency/) measures what the distance costs: one-way EFA latency between every pair of instances, grouped by how many layers they share. On Slurm, [`slurm/topology-aware-nccl-tests/`](slurm/topology-aware-nccl-tests/) covers the same placement question with the Slurm topology plugin and a topologically sorted hostfile.
+
+### Running on p7-rubin.48xlarge
+
+The Dockerfile builds NCCL and nccl-tests with `sm_107` code for NVIDIA Rubin. The host NVIDIA driver is outside the container: the [CUDA 13.5 release notes](https://docs.nvidia.com/cuda/archive/13.5.0/cuda-toolkit-release-notes/index.html) state that newly enabled platforms require an R620 or later driver that supports them, so check the driver on the AMI before you run the tests.
+
+Do not choose the AMI by its EFA version alone. Check that the AMI release notes list p7-rubin.48xlarge as a supported instance type and that the NVIDIA driver on the AMI supports Rubin.
+
+- Slurm with container: `slurm/nccl-tests-container.sbatch` already runs 2 nodes with 8 tasks per node and `-g 1`. Import the image built from this release set with Enroot and pass it as `IMAGE`, for example `IMAGE=/fsx/nccl-tests.sqsh sbatch slurm/nccl-tests-container.sbatch`.
+- Slurm with AMI: `slurm/nccl-tests-ami.sbatch` defaults to the CUDA 13.0 build under `/usr/local/cuda-13.0`. Pass the path to an `all_reduce_perf` built for Rubin as the first argument and its library directory as the second argument: `sbatch slurm/nccl-tests-ami.sbatch <path>/all_reduce_perf <path>/lib`.
+- Topology-aware tests: to run the 8 pairs of the same local rank on 2 nodes in parallel, use `NCCL_TESTS_SPLIT_MASK=0x7`, for example `IMAGE=/fsx/nccl-tests.sqsh sbatch --nodes=2 nccl-tests-container.sbatch allreduce /fsx 0x7` from `slurm/topology-aware-nccl-tests`. The AMI variant does not take a binary path: it runs the binaries in `/opt/nccl-tests/build` and puts `/opt/nccl/build/lib` first on `LD_LIBRARY_PATH`, so build NCCL and nccl-tests with `sm_107` at those paths on every node. Its second argument adds a library directory: `sbatch --nodes=2 nccl-tests-ami.sbatch allreduce <library path> 0x7`.
+- Amazon EKS: use [`kubernetes/nccl-tests-p7-rubin.yaml`](kubernetes/nccl-tests-p7-rubin.yaml) and set the image URI in both the launcher and the worker. The launcher does not override `PATH` or `LD_LIBRARY_PATH` and uses the image environment. From the `micro-benchmarks/nccl-tests` directory, run the job with `kubectl apply -f kubernetes/nccl-tests-p7-rubin.yaml` and delete it with `kubectl delete -f kubernetes/nccl-tests-p7-rubin.yaml`.
+
+The p7-rubin.48xlarge manifest sets `vpc.amazonaws.com/efa: 18` in both requests and limits, which requests every EFA device on a node that exposes all 18 network cards as EFA. If the node exposes only the 16 EFA devices closest to the GPUs, set both values to 16. Check the number with `kubectl get node <name> -o jsonpath='{.status.allocatable.vpc\.amazonaws\.com/efa}'`. On a node with allocatable=18, requesting 16 does not select which 16 devices the pod receives. With either configuration, to confirm that the 16 EFA devices closest to the GPUs carried the traffic, add `-x NCCL_DEBUG_SUBSYS=INIT,GRAPH,NET` to the `mpirun` arguments so that `NCCL_DEBUG=INFO` also prints the NCCL topology and the NET selection, and compare the per-EFA tx/rx counters before and after the run.
+
+### Running on P7-VeraRubin UltraServers
+
+A P7-VeraRubin UltraServer consists of 18 instances, each with 4 Rubin GPUs and 2 Vera CPUs, and its 72 GPUs share one NVLink domain. According to the [P7 product page](https://aws.amazon.com/ec2/instance-types/p7/), `p7-verarubin.88xlarge` (UltraServer type `u-p7-verarubinx72`) is for deployments within one UltraServer, and `p7n-verarubin.88xlarge` (`u-p7n-verarubinx72`) adds EFA for deployments that span UltraServers. Both instance types are arm64, so use the arm64 variant of the image; `.github/image-manifest.yaml` builds the image for linux/amd64 and linux/arm64. The driver requirement in [Running on p7-rubin.48xlarge](#running-on-p7-rubin48xlarge), an R620 or later driver that supports Rubin, applies here too.
+
+[`kubernetes/nccl-tests-p7-verarubin.yaml`](kubernetes/nccl-tests-p7-verarubin.yaml) runs `all_reduce_perf` on the 72 GPUs of one UltraServer over multi-node NVLink. The cluster needs the components that [Use P6e-GB200 UltraServers with Amazon EKS](https://docs.aws.amazon.com/eks/latest/userguide/ml-eks-nvidia-ultraserver.html) describes for multi-node NVLink: the NVIDIA DRA driver with ComputeDomains enabled, which creates the IMEX channel for the job, and NVIDIA GPU Feature Discovery, which labels each node with its NVLink domain in `nvidia.com/gpu.clique`. The manifest creates a ComputeDomain, attaches its IMEX channel to every worker, and uses pod affinity on `nvidia.com/gpu.clique` to keep the workers in one NVLink domain.
+
+That guide documents P6e-GB200 UltraServers, and this manifest applies the same recipe to P7-VeraRubin. Choose the worker AMI by the R620 driver requirement: as of release v20261210, the EKS-optimized AL2023 accelerated AMIs ship NVIDIA driver 580.196.11 by default and 595.112.13 as the latest, and the [EKS-optimized AL2027 public preview](https://github.com/awslabs/amazon-eks-ami/issues/2849) provides an NVIDIA arm64 64 KB-page AMI for Kubernetes 1.37 as a preview for Vera Rubin support. The same notice says that Vera Rubin needs libfabric 2.7.0amzn4.0 and aws-ofi-nccl 1.23.0 in the container image, which this image installs through EFA installer 1.52.0.
+
+- The workers request 4 GPUs and no EFA devices, because the collective stays inside the NVLink domain. Without EFA devices the aws-ofi-nccl plugin cannot initialize, so the log contains `NET/OFI ... initialization failed` warnings and `Using network Socket`. NCCL uses the socket only to start up; the data moves over NVLink.
+- Do not rely on `NCCL_MNNVL_ENABLE=1` to stop a job that cannot use multi-node NVLink. The [NCCL documentation](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/env.html#nccl-mnnvl-enable) says that NCCL initialization fails with this value when multi-node NVLink cannot be enabled. In a test on two `p7n-verarubin.88xlarge` instances with NCCL 2.32.7-1 it did not: the same job without the ComputeDomain and the IMEX channel claim initialized and ran over TCP sockets (see [Checked on two p7n-verarubin.88xlarge instances](#checked-on-two-p7n-verarubin88xlarge-instances)). Check the log of every run: `nNodes 1 ... MNNVL 1` means that NCCL treats all instances as one NVLink domain, and `nNodes 2 ... MNNVL 0` with channels `via NET/Socket` means that it does not.
+- The launcher selects `kubernetes.io/arch: arm64` so that an arm64-only image runs on it. With a multi-arch image you can remove the selector.
+- To run on fewer instances of the same UltraServer, change the worker `replicas` and `-np` together, for example `replicas: 2` and `-np 8` for 2 instances.
+- Set the image URI in both the launcher and the worker. From the `micro-benchmarks/nccl-tests` directory, run the job with `kubectl apply -f kubernetes/nccl-tests-p7-verarubin.yaml`.
+- The launcher can restart a few times before the worker host names resolve. `backoffLimit: 20` covers this.
+- Delete the job after the launcher has completed, with `kubectl delete -f kubernetes/nccl-tests-p7-verarubin.yaml`. To stop a job that is still running, delete the MPIJob first, wait until the worker pods are gone, and then delete the ComputeDomain: `kubectl delete mpijob nccl-tests-p7-verarubin`, `kubectl wait --for=delete pod -l training.kubeflow.org/job-name=nccl-tests-p7-verarubin --timeout=5m`, `kubectl delete -f kubernetes/nccl-tests-p7-verarubin.yaml`.
+
+The manifest requests no EFA devices, so it does not cover jobs between UltraServers on `p7n-verarubin.88xlarge`.
+
+#### Checked on two p7n-verarubin.88xlarge instances
+
+The manifest was run on two `p7n-verarubin.88xlarge` instances in one NVLink domain (same `nvidia.com/gpu.clique`), 8 GPUs, with the manifest changed as described above (`replicas: 2`, `-np 8`). The full 18-instance job has not been run.
+
+| Component | Version |
+| --- | --- |
+| Amazon EKS | Kubernetes 1.37 |
+| Node AMI | EKS-optimized AL2027 public preview, arm64 NVIDIA 64 KB-page variant (`amazon-eks-node-al2027-preview-arm64-nvidia-64k-1.37`), kernel 7.3.5 |
+| NVIDIA driver | 620.70.10 |
+| NVIDIA GPU Operator | v26.7.3, with `driver.enabled=false` and `toolkit.enabled=false` |
+| NVIDIA DRA driver | 0.5.1, ComputeDomains only |
+| Kubeflow MPI Operator | v0.8.2 |
+| Image | built from `nccl-tests.Dockerfile` for linux/arm64: CUDA 13.5.0, NCCL 2.32.7-1, EFA installer 1.52.0, nccl-tests v2.20.0 |
+
+`cuobjdump --list-elf` lists `sm_107` in both `/opt/nccl/build/lib/libnccl.so` and `/opt/nccl-tests/build/all_reduce_perf`.
+
+What the runs of `all_reduce_perf -b 8 -e 16G -f 2 -g 1 -c 1 -n 100` showed:
+
+- Two instances with the IMEX channel: four runs, 0 wrong values. NCCL reports `nRanks 8 nNodes 1 localRanks 8 ... MNNVL 1` and `48 nvls channels`. The NVLink data counters (`nvidia-smi nvlink -gt d`) of both instances grew during each run.
+- One instance (`replicas: 1`, `-np 4`): one run, 0 wrong values.
+- Two instances without the ComputeDomain and the IMEX channel claim, `NCCL_MNNVL_ENABLE=1` still set: NCCL reports `nRanks 8 nNodes 2 localRanks 4 ... MNNVL 0` and connects the two instances `via NET/Socket`. The bus bandwidth was a small fraction of the NVLink result, and the job was stopped before the largest sizes.
+
+Example lines from one two-instance run:
+
+```log
+[1,0]<stdout>:# Using devices
+[1,0]<stdout>:#  Rank  0 Group  0 Pid   1055 on nccl-tests-p7-verarubin-worker-0 device  0 [0000:0f:00] NVIDIA VR NVL72
+...
+[1,0]<stdout>:#  Rank  7 Group  0 Pid   1051 on nccl-tests-p7-verarubin-worker-1 device  3 [0000:4e:00] NVIDIA VR NVL72
+NCCL INFO NCCL_MNNVL_ENABLE set by environment to 1.
+NCCL INFO comm 0x... rank 0 nRanks 8 nNodes 1 localRanks 8 localRank 0 MNNVL 1
+NCCL INFO 64 coll channels, 64 collnet channels, 48 nvls channels, 64 p2p channels, 64 p2p channels per peer
+[1,0]<stdout>:# Out of bounds values : 0 OK
+```
 
 ## 3. Understanding NCCL Bandwidth
 

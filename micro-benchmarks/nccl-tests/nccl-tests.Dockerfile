@@ -1,11 +1,13 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: MIT-0
-ARG CUDA_VERSION=13.1.2
+ARG CUDA_VERSION=13.5.0
 FROM nvcr.io/nvidia/cuda:${CUDA_VERSION}-devel-ubuntu22.04
 
 ARG GDRCOPY_VERSION=v2.6
-ARG EFA_INSTALLER_VERSION=1.50.0
-ARG NCCL_VERSION=v2.31.2-1
+ARG EFA_INSTALLER_VERSION=1.52.0
+# aws-ofi-nccl version bundled by the EFA installer; checked after install.
+ARG AWS_OFI_NCCL_VERSION=v1.23.0
+ARG NCCL_VERSION=v2.32.7-1
 ARG NCCL_TESTS_VERSION=v2.20.0
 
 RUN apt-get update -y && apt-get upgrade -y
@@ -96,7 +98,7 @@ RUN cd $HOME \
     && rm -rf $HOME/aws-efa-installer
 
 RUN echo "Verifying AWS OFI NCCL plugin installation..." && \
-    strings /opt/amazon/ofi-nccl/lib/libnccl-net-ofi.so | grep -F "aws-ofi-nccl 1.21.1" && \
+    strings /opt/amazon/ofi-nccl/lib/libnccl-net-ofi.so | grep -F "aws-ofi-nccl ${AWS_OFI_NCCL_VERSION#v}" && \
     (ls -la /opt/amazon/ofi-nccl/lib/libnccl-net*.so || \
      ls -la /opt/amazon/ofi-nccl/lib/x86_64-linux-gnu/libnccl-ofi*.so || \
      ls -la /opt/amazon/ofi-nccl/lib/aarch64-linux-gnu/libnccl-ofi*.so)
@@ -106,7 +108,7 @@ RUN echo "Verifying AWS OFI NCCL plugin installation..." && \
 RUN git clone -b ${NCCL_VERSION} https://github.com/NVIDIA/nccl.git  /opt/nccl \
     && cd /opt/nccl \
     && make -j $(nproc) src.build CUDA_HOME=/usr/local/cuda \
-    NVCC_GENCODE="-gencode=arch=compute_80,code=sm_80 -gencode=arch=compute_86,code=sm_86 -gencode=arch=compute_89,code=sm_89 -gencode=arch=compute_90,code=sm_90 -gencode=arch=compute_100,code=sm_100 -gencode=arch=compute_103,code=sm_103 -gencode=arch=compute_120,code=sm_120"
+    NVCC_GENCODE="-gencode=arch=compute_80,code=sm_80 -gencode=arch=compute_86,code=sm_86 -gencode=arch=compute_89,code=sm_89 -gencode=arch=compute_90,code=sm_90 -gencode=arch=compute_100,code=sm_100 -gencode=arch=compute_103,code=sm_103 -gencode=arch=compute_107,code=sm_107 -gencode=arch=compute_120,code=sm_120"
 
 ###################################################
 ## Install NCCL-tests
@@ -117,7 +119,7 @@ RUN git clone -b ${NCCL_TESTS_VERSION} https://github.com/NVIDIA/nccl-tests.git 
     MPI_HOME=/opt/amazon/openmpi/ \
     CUDA_HOME=/usr/local/cuda \
     NCCL_HOME=/opt/nccl/build \
-    NVCC_GENCODE="-gencode=arch=compute_80,code=sm_80 -gencode=arch=compute_86,code=sm_86 -gencode=arch=compute_89,code=sm_89 -gencode=arch=compute_90,code=sm_90 -gencode=arch=compute_100,code=sm_100 -gencode=arch=compute_103,code=sm_103 -gencode=arch=compute_120,code=sm_120"
+    NVCC_GENCODE="-gencode=arch=compute_80,code=sm_80 -gencode=arch=compute_86,code=sm_86 -gencode=arch=compute_89,code=sm_89 -gencode=arch=compute_90,code=sm_90 -gencode=arch=compute_100,code=sm_100 -gencode=arch=compute_103,code=sm_103 -gencode=arch=compute_107,code=sm_107 -gencode=arch=compute_120,code=sm_120"
 
 RUN rm -rf /var/lib/apt/lists/*
 
