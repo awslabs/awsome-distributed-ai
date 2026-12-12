@@ -1,0 +1,145 @@
+# nixlbench between two p6-b200.48xlarge instances over EFA: 2 pods x 1 B200 GPU, GPU memory to
+# GPU memory. Each pod runs the cases in CASES against the other pod (by default the NIXL
+# LIBFABRIC backend, then the NIXL UCX backend) and prints the EFA hardware counters of its node
+# before and after each case.
+# Each pod requests all 8 EFA devices of the node, so NIXL can pick the EFA device closest to
+# its GPU. The counter deltas show which device carried the bytes.
+# Set the image field to an image built from nixlbench.Dockerfile.
+---
+# Headless Service that gives each pod a DNS name: nixlbench-efa-<index>.nixlbench-efa
+apiVersion: v1
+kind: Service
+metadata:
+  name: nixlbench-efa
+spec:
+  clusterIP: None
+  selector:
+    app: nixlbench-efa
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nixlbench-efa
+spec:
+  completions: 2
+  parallelism: 2
+  completionMode: Indexed
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        app: nixlbench-efa
+    spec:
+      subdomain: nixlbench-efa
+      restartPolicy: Never
+      nodeSelector:
+        node.kubernetes.io/instance-type: p6-b200.48xlarge
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchExpressions:
+              - key: app
+                operator: In
+                values:
+                - nixlbench-efa
+            topologyKey: kubernetes.io/hostname
+      containers:
+      - image: <account>.dkr.ecr.<region>.amazonaws.com/<image>:<tag>
+        imagePullPolicy: IfNotPresent
+        name: nixlbench
+        env:
+        - name: NODE_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.nodeName
+        - name: POD_IP
+          valueFrom:
+            fieldRef:
+              fieldPath: status.podIP
+        # One case per line: the NIXL backend, then any extra nixlbench options, for example
+        # "LIBFABRIC --start_block_size 1048576 --max_block_size 67108864 --num_threads 4".
+        - name: CASES
+          value: |
+            LIBFABRIC
+            UCX
+        # NIXL logs the libfabric provider, the EFA devices and the memory registration.
+        - name: NIXL_LOG_LEVEL
+          value: INFO
+        # UCX prints the protocol and transport it selected for each operation.
+        - name: UCX_PROTO_INFO
+          value: "y"
+        command:
+        - /bin/bash
+        - -c
+        - |
+          set -uo pipefail
+          PORT=23456
+          PEER=nixlbench-efa-$((1 - JOB_COMPLETION_INDEX)).nixlbench-efa
+          # EFA counters of this node: save a snapshot, and print what changed since "before"
+          # on each EFA device (rdmap*). The counters are per node, not per pod.
+          efa_snapshot() { rdma -j statistic show > "/tmp/efa-$1.json"; echo "EFA_RAW $1 $(cat /tmp/efa-$1.json)"; }
+          efa_delta() {
+            python3 - <<'EOF'
+          import json
+          snap = {w: {d["ifname"]: d for d in json.load(open(f"/tmp/efa-{w}.json"))} for w in ("before", "after")}
+          for dev in sorted(snap["after"]):
+              if not dev.startswith("rdmap"):
+                  continue
+              a, b = snap["after"][dev], snap["before"][dev]
+              diff = {k: a[k] - b[k] for k in a if k.endswith(("_bytes", "_wrs")) and a[k] != b[k]}
+              print("EFA_DELTA", dev, json.dumps(diff, sort_keys=True))
+          EOF
+          }
+          # The peer's DNS name resolves once its container is running.
+          until getent hosts "${PEER}" > /dev/null; do sleep 2; done
+          # nixlbench's ASIO runtime: the process that can bind the address listens and becomes
+          # rank 0, the initiator. The other process connects once, without retrying, and becomes
+          # the target. So index 0 uses its own IP, and index 1 starts 5 s later with index 0's IP.
+          if [ "${JOB_COMPLETION_INDEX}" = 0 ]; then
+            ADDR="${POD_IP}"
+          else
+            ADDR=$(getent hosts "${PEER}" | awk '{print $1}')
+          fi
+          echo "=== pod ${HOSTNAME} index ${JOB_COMPLETION_INDEX} node ${NODE_NAME} asio_address ${ADDR}"
+          nvidia-smi -L
+          mapfile -t LINES <<< "${CASES}"
+          N=0
+          for LINE in "${LINES[@]}"; do
+            [ -n "${LINE// }" ] || continue
+            N=$((N + 1))
+            read -r BACKEND ARGS <<< "${LINE}"
+            if [ "${JOB_COMPLETION_INDEX}" = 1 ]; then sleep 5; fi
+            echo "=== case ${N}: ${LINE}"
+            echo "=== case ${N}: EFA counters before"
+            efa_snapshot before
+            echo "=== case ${N}: nixlbench"
+            nixlbench --runtime_type ASIO --asio_address "${ADDR}" --asio_port "${PORT}" \
+              --backend "${BACKEND}" --initiator_seg_type VRAM --target_seg_type VRAM \
+              --check_consistency ${ARGS} \
+              || echo "=== case ${N}: nixlbench exited with $?"
+            echo "=== case ${N}: EFA counters after"
+            efa_snapshot after
+            efa_delta
+          done
+        securityContext:
+          capabilities:
+            add:
+            - IPC_LOCK
+        volumeMounts:
+        - name: shmem
+          mountPath: /dev/shm
+        resources:
+          limits:
+            nvidia.com/gpu: 1
+            vpc.amazonaws.com/efa: 8
+            memory: 64Gi
+          requests:
+            nvidia.com/gpu: 1
+            vpc.amazonaws.com/efa: 8
+            memory: 64Gi
+      volumes:
+      - name: shmem
+        emptyDir:
+          medium: Memory
+          sizeLimit: 8Gi
