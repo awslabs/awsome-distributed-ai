@@ -223,7 +223,7 @@ To emulate vLLM's `num_threads`, run `--num_threads 1 --enable_pt --progress_thr
 | UCX over NVLink, `--num_threads` 1 / 4 / 8 | 57.26 / 107.30 / 132.27 | 625.54 / 706.87 / 711.09 | | |
 | UCX over NVLink, `--progress_threads` 0 / 4 / 8 | | | 12.76 / 16.41 / 16.16 | 44.04 / 63.95 / 62.99 |
 
-More benchmark threads help small blocks, because more requests are in flight. For UCX over NVLink, 4 progress threads raised the bandwidth of 1024-descriptor batches by up to 45%, and 8 did not add more. For LIBFABRIC, 8 progress threads lowered the bandwidth of 64 KiB batches.
+More benchmark threads help small blocks, because more requests are in flight. For UCX over NVLink, 4 progress threads raised the bandwidth of batches of 1024 to 4096 descriptors by 29% to 52%, and 8 were 1.5% to 2.9% slower than 4. For LIBFABRIC, 8 progress threads lowered the bandwidth of 64 KiB batches.
 
 ## 5. Compare with a serving engine's KV transfer
 
