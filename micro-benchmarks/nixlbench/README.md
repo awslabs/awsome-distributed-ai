@@ -75,7 +75,7 @@ The Dockerfile passes a NIXL meson option only when the checked-out NIXL version
 
 ### Build for arm64
 
-P7-VeraRubin instances are arm64 (Vera CPU). Build on an arm64 host with the same command, or cross-build with `docker buildx build --platform linux/arm64`. A cross-build runs under QEMU and takes several hours.
+P7-VeraRubin instances are arm64 (Vera CPU). Build on an arm64 host with the same command, or cross-build with `docker buildx build --platform linux/arm64`. A cross-build runs under QEMU; it took 63 minutes on a 192-vCPU x86_64 host.
 
 ## 2. Run on p6-b200
 
