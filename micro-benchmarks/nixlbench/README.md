@@ -287,7 +287,17 @@ Delete the pods before the ComputeDomain. `run.sh` uses the current kubectl cont
 What it showed on the two `p7n-verarubin.88xlarge` instances above with `nvcr.io/nvidia/ai-dynamo/vllm-runtime:1.7.1` (NIXL 1.5.0 wheel), READ, GPU to GPU across instances:
 
 - The time follows the piece count, not the bytes: the same number of pieces takes the same time for different totals.
-- Concurrent rank pairs slow each other down. Four pairs started together take several times longer than the same four pairs taking turns (`SERIAL=1`). What they contend on has not been found. `NIXL_THREADS` 0 or 8 and `POLL_MS=1` did not change it.
+- Concurrent rank pairs slow each other down. Four pairs started together take several times longer than the same four pairs taking turns (`SERIAL=1`). `NIXL_THREADS` 0 or 8 and `POLL_MS=1` did not change it.
+- The cause is a GPU driver call that UCX makes for every piece. `pods.yaml` sets `UCX_MEMTYPE_CACHE=n`, as the Dynamo recipes do. Without the cache, UCX looks up the memory type of each piece, and for GPU memory that lookup exports a dma-buf of the whole allocation and closes it again (`uct_cuda_copy_md_mem_query` in `src/uct/cuda/cuda_copy/cuda_copy_md.c`). A loop of only that driver call (`cuMemGetHandleForAddressRange` with `CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD`, then `close`), without NIXL or UCX, gets slower per call as more processes run it, although each process uses its own GPU. The same pattern appears on `p6-b200.48xlarge`, less strongly.
+- `UCX_CUDA_COPY_DMABUF=n` removes the slowdown: UCX skips the export, and four pairs started together then take the same time per piece as one pair. Pieces above 512 KiB still use `cuda_ipc`, and the NVLink counters grow as before. To compare, run the benchmark twice:
+
+  ```bash
+  IMAGE=<serving image> ./run.sh baseline
+  IMAGE=<serving image> ./run.sh dmabuf-n UCX_CUDA_COPY_DMABUF=n
+  ```
+
+  In a disaggregated vLLM deployment, set it on the prefill and the decode worker. The option also stops UCX from registering GPU memory with RDMA devices through dma-buf, so check before using it with an RDMA transport in `UCX_TLS`; it was tested here only with `cuda_copy,cuda_ipc,tcp`.
+- Keep `UCX_MEMTYPE_CACHE=n`. Turning the cache on would also avoid the lookup, but the Dynamo GB300 recipe gives the reason it is off: ["UCX's memory-type cache misattributes MNNVL-mapped buffers"](https://github.com/ai-dynamo/dynamo/blob/3828441b4bf277d3b3a2a9663bda81261ea4a6ec/recipes/inkling/vllm/disagg-gb300-agentic/kustomize/base/deploy.yaml#L183-L184). `UCX_MEMTYPE_CACHE=y` was not tested here.
 - The benchmark reproduced the KV transfer time of vLLM v0.35.0 in the same image for the same bytes and piece count, so the time is spent in the NIXL and UCX path, not in vLLM's own code.
 - With this image's UCX, a GPU-to-GPU READ of up to 524,288 bytes goes over `tcp/eth0`, and only larger pieces use `cuda_ipc`. vLLM posts one piece per layer and run of neighbouring KV blocks, so with the default `--block-size 16` most pieces are far below that and travel over TCP. `UCX_RNDV_SCHEME=get_zcopy` lowered the boundary to 150,457 bytes, but did not remove the slowdown between concurrent ranks.
 - The growth of the NVLink counters matched the bytes of the pieces above 512 KiB.

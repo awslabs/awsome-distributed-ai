@@ -5,7 +5,7 @@
 # Runs nixl_kv_transfer_bench.py between two instances and saves the logs of both pods.
 # Usage: IMAGE=<serving image with the nixl wheel and torch> ./run.sh [label] [NAME=value ...]
 #   NAME=value pairs become environment variables of both pods, for example
-#   SERIAL=1, POLL_MS=1 or UCX_RNDV_SCHEME=get_zcopy.
+#   SERIAL=1, POLL_MS=1, UCX_RNDV_SCHEME=get_zcopy or UCX_CUDA_COPY_DMABUF=n.
 # Tunables: GPUS (4, rank pairs), NIXL_THREADS (8), UCX_TLS (cuda_copy,cuda_ipc,tcp), UCX_PROTO_INFO (used)
 set -euo pipefail
 cd "$(dirname "$0")"
