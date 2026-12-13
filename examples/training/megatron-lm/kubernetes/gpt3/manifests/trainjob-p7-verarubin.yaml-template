@@ -1,0 +1,149 @@
+# Kubeflow Trainer TrainJob that pretrains a GPT model with Megatron-LM on P7-VeraRubin over
+# multi-node NVLink. One pod per instance, 4 Rubin GPUs per pod. All pods share one
+# ComputeDomain (IMEX channel) and request no EFA devices.
+# Render with envsubst after exporting the variables that the README lists.
+# To stop a job, delete the TrainJob first and wait for its pods to go before deleting the
+# ComputeDomain. Do not use "kubectl delete -f" on the rendered file while the job is running.
+---
+apiVersion: resource.nvidia.com/v1beta1
+kind: ComputeDomain
+metadata:
+  name: megatron-p7-verarubin-compute-domain
+spec:
+  numNodes: 0
+  channel:
+    resourceClaimTemplate:
+      name: megatron-p7-verarubin-compute-domain-channel
+---
+apiVersion: trainer.kubeflow.org/v1alpha1
+kind: TrainingRuntime
+metadata:
+  name: megatron-p7-verarubin
+spec:
+  mlPolicy:
+    numNodes: 1
+    torch: {}
+  template:
+    spec:
+      replicatedJobs:
+        - name: node
+          template:
+            metadata:
+              labels:
+                trainer.kubeflow.org/trainjob-ancestor-step: trainer
+            spec:
+              backoffLimit: 0
+              template:
+                spec:
+                  restartPolicy: Never
+                  affinity:
+                    nodeAffinity:
+                      requiredDuringSchedulingIgnoredDuringExecution:
+                        nodeSelectorTerms:
+                          - matchExpressions:
+                              - key: node.kubernetes.io/instance-type
+                                operator: In
+                                values:
+                                  - p7-verarubin.88xlarge
+                                  - p7n-verarubin.88xlarge
+                    podAffinity:
+                      requiredDuringSchedulingIgnoredDuringExecution:
+                        - labelSelector:
+                            matchLabels:
+                              jobset.sigs.k8s.io/jobset-name: megatron-p7-verarubin
+                          topologyKey: nvidia.com/gpu.clique
+                    podAntiAffinity:
+                      requiredDuringSchedulingIgnoredDuringExecution:
+                        - labelSelector:
+                            matchLabels:
+                              jobset.sigs.k8s.io/jobset-name: megatron-p7-verarubin
+                          topologyKey: kubernetes.io/hostname
+                  containers:
+                    - name: node
+                      image: ${REPO_URI}
+                      workingDir: /workspace/Megatron-LM
+                      env:
+                        - name: NCCL_MNNVL_ENABLE
+                          value: "1"
+                        - name: NCCL_CUMEM_ENABLE
+                          value: "1"
+                        - name: NCCL_NVLS_ENABLE
+                          value: "0"
+                        - name: NCCL_DEBUG
+                          value: INFO
+                        - name: NCCL_SOCKET_IFNAME
+                          value: "^lo"
+                        - name: CUDA_DEVICE_MAX_CONNECTIONS
+                          value: "1"
+                        - name: TORCH_NCCL_ASYNC_ERROR_HANDLING
+                          value: "1"
+                        - name: PYTORCH_CUDA_ALLOC_CONF
+                          value: expandable_segments:True
+                      resources:
+                        limits:
+                          nvidia.com/gpu: 4
+                        claims:
+                          - name: compute-domain-channel
+                      volumeMounts:
+                        - name: shmem
+                          mountPath: /dev/shm
+                        - name: fsx-pv
+                          mountPath: /fsx
+                  resourceClaims:
+                    - name: compute-domain-channel
+                      resourceClaimTemplateName: megatron-p7-verarubin-compute-domain-channel
+                  volumes:
+                    - name: shmem
+                      emptyDir:
+                        medium: Memory
+                    - name: fsx-pv
+                      persistentVolumeClaim:
+                        claimName: ${FSX_PVC_NAME}
+---
+apiVersion: trainer.kubeflow.org/v1alpha1
+kind: TrainJob
+metadata:
+  name: megatron-p7-verarubin
+spec:
+  runtimeRef:
+    apiGroup: trainer.kubeflow.org
+    kind: TrainingRuntime
+    name: megatron-p7-verarubin
+  trainer:
+    numNodes: ${NUM_NODES}
+    numProcPerNode: 4
+    command:
+      - bash
+      - -c
+      - |
+        trap 'nvidia-smi nvlink -gt d' EXIT
+        nvidia-smi nvlink -gt d
+        python3 -m torch.distributed.run /workspace/Megatron-LM/pretrain_gpt.py \
+          --tensor-model-parallel-size=${TENSOR_PARALLEL} \
+          --pipeline-model-parallel-size=${PIPELINE_PARALLEL} \
+          --num-layers=${NUM_LAYERS} \
+          --hidden-size=${HIDDEN_SIZE} \
+          --num-attention-heads=${NUM_ATTENTION_HEADS} \
+          --seq-length=${SEQ_LENGTH} \
+          --max-position-embeddings=${MAX_POSITION_EMBEDDINGS} \
+          --micro-batch-size=${MICRO_BATCH_SIZE} \
+          --global-batch-size=${GLOBAL_BATCH_SIZE} \
+          --train-iters=50 \
+          --lr-decay-iters=45 \
+          --lr-warmup-iters=2 \
+          --lr=6.0e-5 \
+          --min-lr=6.0e-6 \
+          --lr-decay-style=cosine \
+          --log-interval=1 \
+          --eval-iters=0 \
+          --eval-interval=1000 \
+          --data-path=/fsx/gpt2/my-gpt2_text_document \
+          --vocab-file=/fsx/gpt2/gpt2-vocab.json \
+          --merge-file=/fsx/gpt2/gpt2-merges.txt \
+          --split=100,0,0 \
+          --clip-grad=1.0 \
+          --weight-decay=0.1 \
+          --adam-beta1=0.9 \
+          --adam-beta2=0.95 \
+          --init-method-std=0.006 \
+          --bf16

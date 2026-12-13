@@ -4,6 +4,8 @@ This directory contains Kubernetes-specific instructions and templates for setti
 
 ## 1. Preparation
 
+On P7-VeraRubin, start from [P7-VeraRubin with Kubeflow Trainer](gpt3/README.md#p7-verarubin-with-kubeflow-trainer). It uses Kubeflow Trainer instead of the Training Operator named below, no EFA device, and an image built from `aws-megatron-lm-p7-verarubin.Dockerfile`.
+
 Ensure you have the following prerequisites:
 
 - A functional EKS cluster on AWS with EFA device plugin and NVIDIA device plugin deployed.
