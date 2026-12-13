@@ -130,6 +130,15 @@ spec:
             # the default, /var/log, is the host's and mounted read-only.
             - name: __DCGM_DBG_FILE
               value: /tmp/nv-hostengine.log
+            # Directory for the log files of DCGM's diagnostic workloads. The
+            # pulse test of DCGM 4.8 Level 4 opens ubergemm.log there before it
+            # starts. The default is /var/log/nvidia-dcgm, which does not exist
+            # under the read-only /var/log of the host, and the test then ends
+            # with an internal error (open pulse workload output log failed)
+            # that the suite reports as a failed node. /tmp is this pod's own
+            # emptyDir.
+            - name: DCGM_HOME_DIR
+              value: /tmp
 
           resources:
             requests:
