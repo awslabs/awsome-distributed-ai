@@ -109,9 +109,11 @@ spec:
             requests:
               cpu: 100m
               memory: 256Mi
+            # DCGM 4.8 Level 2 peaked at 4.1 GiB in this container on
+            # p7n-verarubin.88xlarge (64 KB pages); with 2Gi it was OOMKilled.
             limits:
               cpu: "2"
-              memory: 2Gi
+              memory: 8Gi
 
           # NOTE: This DaemonSet does NOT request nvidia.com/gpu resources.
           # It accesses GPUs via device files in privileged mode so that it
