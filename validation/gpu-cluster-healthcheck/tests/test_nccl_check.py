@@ -1018,7 +1018,8 @@ is-active) echo inactive; exit 3;;
 *) exit 1;;
 esac'''
 
-    def run_check(self, instance, gpus, fabric, systemctl=NO_SYSTEMD, pgrep='exit 1'):
+    def run_check(self, instance, gpus, fabric, systemctl=NO_SYSTEMD, pgrep='exit 1',
+                  nvlink_errors=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / 'topo.txt').write_text(
@@ -1030,10 +1031,13 @@ esac'''
             else:
                 (root / 'fabric.txt').write_text(fabric)
                 query = 'exec /bin/cat "$TEST_ROOT/fabric.txt"'
+            if nvlink_errors is not None:
+                (root / 'nvlink-errors.txt').write_text(nvlink_errors)
             commands = {
                 'nvidia-smi': '''case "$*" in
 "topo -m") exec /bin/cat "$TEST_ROOT/topo.txt";;
 "--query-gpu=index,fabric.state,fabric.status --format=csv,noheader") ''' + query + ''';;
+"nvlink -e") [ -f "$TEST_ROOT/nvlink-errors.txt" ] || exit 91; exec /bin/cat "$TEST_ROOT/nvlink-errors.txt";;
 *) exit 91;;
 esac''',
                 'systemctl': systemctl,
@@ -1049,7 +1053,7 @@ esac''',
                    if not k.startswith(('SLURM_', 'EXPECTED_', 'INSTANCE_', 'HEALTHCHECK_',
                                         'DRY_RUN', 'NVLINK_'))}
             env.update(PATH=f'{root}:/usr/bin:/bin', INSTANCE_TYPE=instance,
-                       TEST_ROOT=str(root), RESULTS_DIR=str(root / 'results'))
+                       TEST_ROOT=str(root), RESULTS_DIR=str(root / 'results'), VERBOSE='1')
             result = subprocess.run(['bash', str(SUITE / 'checks/3-topology-check.sh')],
                                     env=env, text=True, capture_output=True, timeout=20)
             self.last_output = result.stdout + result.stderr
@@ -1096,6 +1100,80 @@ esac''',
         self.assertIn('nvidia-smi fabric state query failed', self.last_output)
         # The saved file holds this run's output, not an earlier good one.
         self.assertIn('not a valid field', self.last_fabric or '')
+
+    # Field names and layout of "nvidia-smi nvlink -e" on a Rubin GPU (driver
+    # 620.70.10), shortened to two links. The values are synthetic.
+    RUBIN_COUNTERS = ('Malformed packet Errors', 'Buffer overrun Errors', 'Rx Errors',
+                      'Rx remote Errors', 'Rx General Errors', 'Local link integrity Errors',
+                      'Link recovery successful events', 'Link recovery failed events',
+                      'Total link recovery events', 'Effective Errors', 'Symbol Errors')
+
+    def rubin_nvlink_errors(self, links=2, drop=(), **nonzero):
+        """nonzero maps a counter name with "_" for " " to its value on link 0."""
+        values = {name.replace('_', ' '): value for name, value in nonzero.items()}
+        lines = ['GPU 0: NVIDIA VR NVL72 (UUID: GPU-00000000-0000-0000-0000-000000000000)']
+        for link in range(links):
+            fields = [('Tx packets', 114548124412), ('Rx bytes', 14668377607162)]
+            fields += [(name, 0) for name in self.RUBIN_COUNTERS[:6]]
+            fields += [('Tx discards', 0)]
+            fields += [(name, 0) for name in self.RUBIN_COUNTERS[6:10]]
+            fields += [('Effective BER', '15e-255'), (self.RUBIN_COUNTERS[10], 0),
+                       ('Symbol BER', '15e-255'), ('FEC Errors - 0', 6980403273254),
+                       ('FEC Errors - 1', 4323643), ('FEC Errors - 2', 15),
+                       ('Raw BER Lane 0', 1803), ('Raw Errors Lane 0', 1287308),
+                       ('PLR Xmit Blocks', 3490000000000), ('PLR Xmit Retry Blocks', 0)]
+            for name, value in fields:
+                if name in drop:
+                    continue
+                if link == 0:
+                    value = values.get(name, value)
+                lines.append(f'\t Link {link}: {name}: {value}')
+        return '\n'.join(lines) + '\n'
+
+    def run_rubin(self, nvlink_errors, instance='p7n-verarubin.88xlarge'):
+        fabric = ''.join(f'{i}, Completed, Success\n' for i in range(4))
+        return self.run_check(instance, 4, fabric, nvlink_errors=nvlink_errors)
+
+    def test_verarubin_reads_the_nvlink5_error_counters(self):
+        # Corrected FEC bins, bit error rates, raw errors and PLR blocks are
+        # non-zero on healthy links and must not be reported.
+        rc, report = self.run_rubin(self.rubin_nvlink_errors())
+        self.assertEqual((rc, report['status']), (0, 'PASS'), self.last_output)
+        self.assertIn('No NVLink errors detected: 11 counters on 2 link(s)', self.last_output)
+        self.assertNotIn('syntax error', self.last_output)
+        self.assertNotIn('NVLink errors detected across', self.last_output)
+
+    def test_verarubin_warns_on_each_nvlink5_error_counter(self):
+        for name in self.RUBIN_COUNTERS:
+            with self.subTest(counter=name):
+                self.run_rubin(self.rubin_nvlink_errors(**{name.replace(' ', '_'): 3}))
+                self.assertIn(f'NVLink errors detected across 2 link(s): 3 {name}',
+                              self.last_output)
+
+    def test_verarubin_ignores_counters_that_dcgm_does_not_watch(self):
+        self.run_rubin(self.rubin_nvlink_errors(Tx_discards=5, PLR_Xmit_Retry_Blocks=7))
+        self.assertIn('No NVLink errors detected', self.last_output)
+
+    def test_verarubin_does_not_report_no_errors_when_counters_are_missing(self):
+        cases = {
+            'one counter missing': (self.rubin_nvlink_errors(drop=('Rx Errors',)), 10),
+            'legacy field names': ('GPU 0: X\n\t Link 0: Replay Errors: 0\n'
+                                   '\t Link 0: Recovery Errors: 0\n\t Link 0: CRC Errors: 0\n', 0),
+            'no output': ('', 0),
+        }
+        for name, (text, found) in cases.items():
+            with self.subTest(case=name):
+                self.run_rubin(text)
+                self.assertIn(f'NVLink error counters not evaluated: {found} of 11', self.last_output)
+                self.assertNotIn('No NVLink errors detected', self.last_output)
+                self.assertNotIn('syntax error', self.last_output)
+
+    def test_other_nvlink_types_keep_the_legacy_error_counters(self):
+        fabric = ''.join(f'{i}, Completed, Success\n' for i in range(8))
+        legacy = 'GPU 0: X\n\t Link 0: Replay Errors: 2\n\t Link 0: Recovery Errors: 0\n\t Link 0: CRC Errors: 0\n'
+        self.run_check('p5.48xlarge', 8, fabric, pgrep='echo 4242', nvlink_errors=legacy)
+        self.assertIn('NVLink errors detected: 2 replay, 0 recovery, 0 CRC errors across links',
+                      self.last_output)
 
     def test_other_nvlink_types_still_fail_without_a_fabric_manager_process(self):
         # systemctl without systemd must not turn the process check into a skip.

@@ -149,20 +149,57 @@ run_check() {
         if nvlink_error_output=$(nvidia-smi nvlink -e 2>/dev/null); then
             echo "${nvlink_error_output}" > "${RESULTS_DIR}/nvlink-errors.txt"
 
-            # Parse for non-zero error counts across Replay, Recovery, and CRC fields
-            local replay_errors=0 recovery_errors=0 crc_errors=0
-            replay_errors=$(echo "${nvlink_error_output}" \
-                | grep -iE "Replay Errors" | awk -F: '{sum += $NF} END {print sum+0}' || echo 0)
-            recovery_errors=$(echo "${nvlink_error_output}" \
-                | grep -iE "Recovery Errors" | awk -F: '{sum += $NF} END {print sum+0}' || echo 0)
-            crc_errors=$(echo "${nvlink_error_output}" \
-                | grep -iE "CRC Error" | awk -F: '{sum += $NF} END {print sum+0}' || echo 0)
-
-            if [[ "${replay_errors}" -gt 0 || "${recovery_errors}" -gt 0 || "${crc_errors}" -gt 0 ]]; then
-                check_warn "${CHECK_NAME}" \
-                    "NVLink errors detected: ${replay_errors} replay, ${recovery_errors} recovery, ${crc_errors} CRC errors across links"
+            if [[ "${INSTANCE_TYPE}" == *"verarubin"* ]]; then
+                # Rubin GPUs report the NVLink5 counters, which have none of
+                # the Replay, Recovery and CRC fields of the step below. The
+                # counters read here are those that DCGM's NVLink health
+                # watch treats as errors (NVIDIA/DCGM,
+                # modules/health/DcgmHealthWatch.cpp: MonitorNVLink5Fields and
+                # MonitorNVLinkErrorFields). The FEC bins count corrected
+                # symbol errors and are non-zero on healthy links, and DCGM
+                # does not watch them, the bit error rates, the raw error
+                # counts, the PLR counters or Tx discards.
+                local nvlink5_found nvlink5_links nvlink5_nonzero
+                IFS='|' read -r nvlink5_found nvlink5_links nvlink5_nonzero < <(awk -F': ' '
+                    BEGIN {
+                        n = split("Malformed packet Errors|Buffer overrun Errors|Rx Errors|Rx remote Errors|Rx General Errors|Local link integrity Errors|Link recovery successful events|Link recovery failed events|Total link recovery events|Effective Errors|Symbol Errors", names, "|")
+                        for (i = 1; i <= n; i++) watched[names[i]] = 1
+                    }
+                    NF == 3 && $1 ~ /^[[:space:]]*Link [0-9]+$/ && ($2 in watched) && $3 ~ /^[0-9]+[[:space:]]*$/ {
+                        if (!($2 in sum)) found++
+                        sum[$2] += $3
+                        if ($2 == names[1]) links++
+                    }
+                    END {
+                        for (i = 1; i <= n; i++)
+                            if (sum[names[i]] > 0) nonzero = nonzero (nonzero == "" ? "" : ", ") sum[names[i]] " " names[i]
+                        print found + 0 "|" links + 0 "|" nonzero
+                    }' <<< "${nvlink_error_output}")
+                if [[ "${nvlink5_found}" -ne 11 ]]; then
+                    check_warn "${CHECK_NAME}" \
+                        "NVLink error counters not evaluated: ${nvlink5_found} of 11 expected counters in the nvidia-smi nvlink -e output"
+                elif [[ -n "${nvlink5_nonzero}" ]]; then
+                    check_warn "${CHECK_NAME}" \
+                        "NVLink errors detected across ${nvlink5_links} link(s): ${nvlink5_nonzero}"
+                else
+                    log_verbose "No NVLink errors detected: 11 counters on ${nvlink5_links} link(s)"
+                fi
             else
-                log_verbose "No NVLink errors detected"
+                # Parse for non-zero error counts across Replay, Recovery, and CRC fields
+                local replay_errors=0 recovery_errors=0 crc_errors=0
+                replay_errors=$(echo "${nvlink_error_output}" \
+                    | grep -iE "Replay Errors" | awk -F: '{sum += $NF} END {print sum+0}' || echo 0)
+                recovery_errors=$(echo "${nvlink_error_output}" \
+                    | grep -iE "Recovery Errors" | awk -F: '{sum += $NF} END {print sum+0}' || echo 0)
+                crc_errors=$(echo "${nvlink_error_output}" \
+                    | grep -iE "CRC Error" | awk -F: '{sum += $NF} END {print sum+0}' || echo 0)
+
+                if [[ "${replay_errors}" -gt 0 || "${recovery_errors}" -gt 0 || "${crc_errors}" -gt 0 ]]; then
+                    check_warn "${CHECK_NAME}" \
+                        "NVLink errors detected: ${replay_errors} replay, ${recovery_errors} recovery, ${crc_errors} CRC errors across links"
+                else
+                    log_verbose "No NVLink errors detected"
+                fi
             fi
         else
             log_warn "nvidia-smi nvlink -e failed -- NVLink error counters not available"
