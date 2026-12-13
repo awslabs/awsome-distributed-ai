@@ -298,7 +298,7 @@ What it showed on the two `p7n-verarubin.88xlarge` instances above with `nvcr.io
 
   In a disaggregated vLLM deployment, set it on the prefill and the decode worker. The option also stops UCX from registering GPU memory with RDMA devices through dma-buf, so check before using it with an RDMA transport in `UCX_TLS`; it was tested here only with `cuda_copy,cuda_ipc,tcp`.
 - Keep `UCX_MEMTYPE_CACHE=n`. Turning the cache on would also avoid the lookup, but the Dynamo GB300 recipe gives the reason it is off: ["UCX's memory-type cache misattributes MNNVL-mapped buffers"](https://github.com/ai-dynamo/dynamo/blob/3828441b4bf277d3b3a2a9663bda81261ea4a6ec/recipes/inkling/vllm/disagg-gb300-agentic/kustomize/base/deploy.yaml#L183-L184). `UCX_MEMTYPE_CACHE=y` was not tested here.
-- The benchmark reproduced the KV transfer time of vLLM v0.35.0 in the same image for the same bytes and piece count, so the time is spent in the NIXL and UCX path, not in vLLM's own code.
+- The benchmark reproduced the KV transfer time of vLLM v0.33.0 in the same image for the same bytes and piece count, so the time is spent in the NIXL and UCX path, not in vLLM's own code.
 - With this image's UCX, a GPU-to-GPU READ of up to 524,288 bytes goes over `tcp/eth0`, and only larger pieces use `cuda_ipc`. vLLM posts one piece per layer and run of neighbouring KV blocks, so with the default `--block-size 16` most pieces are far below that and travel over TCP. `UCX_RNDV_SCHEME=get_zcopy` lowered the boundary to 150,457 bytes, but did not remove the slowdown between concurrent ranks.
 - The growth of the NVLink counters matched the bytes of the pieces above 512 KiB.
 
