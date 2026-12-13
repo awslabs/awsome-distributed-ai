@@ -24,6 +24,8 @@ SEVERITY_PRIORITY = {
 }
 
 SEVERITY_NAMES = {v: k for k, v in SEVERITY_PRIORITY.items() if k}
+# PASS and SKIP share priority 0; a result with nothing worse is a PASS.
+SEVERITY_NAMES[0] = "PASS"
 
 
 def main():
