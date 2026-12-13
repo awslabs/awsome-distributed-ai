@@ -318,8 +318,15 @@ run_with_timeout() {
 }
 
 # ─── Environment Detection ─────────────────────────────────────────────────
+# True only where systemctl reaches a systemd: the manager must answer with
+# its version. A container image can ship the binary without a systemd; with
+# the host PID namespace such a systemctl prints "Running in chroot, ignoring
+# command" and exits 0 for show, is-active and start.
 systemctl_available() {
-    command -v systemctl &>/dev/null && systemctl --version &>/dev/null 2>&1
+    local manager_version
+    command -v systemctl &>/dev/null \
+        && manager_version=$(systemctl show --property=Version 2>/dev/null) \
+        && [[ "${manager_version}" == Version=?* ]]
 }
 
 # ─── Pre-flight: source instance profile on load ────────────────────────────
