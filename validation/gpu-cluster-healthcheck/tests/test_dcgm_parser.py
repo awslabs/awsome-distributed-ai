@@ -71,6 +71,34 @@ class Classification(unittest.TestCase):
         item['DCGM Diagnostic']['test_categories'][0]['tests'][0]['test_summary']['status'] = 'Fail'
         self.assertEqual(parser.classify_results(item, 4)['severity'], 'ISOLATE')
 
+    def test_entity_failure_takes_the_severity_of_the_summary_warning(self):
+        # Shape of DCGM 4.8 output when a test cannot start: one warning on
+        # test_summary (error_severity 4, triage), every GPU "Fail" without one.
+        for value, expected in ((4, 'RESET'), (6, 'RESET'), (2, 'ISOLATE')):
+            with self.subTest(value=value):
+                item = data('Fail')
+                test = item['DCGM Diagnostic']['test_categories'][0]['tests'][0]
+                test['test_summary']['warnings'] = [
+                    {'error_category': 16, 'error_id': 44, 'error_severity': value,
+                     'warning': 'There was an internal error during the test'}]
+                result = parser.classify_results(item, 4)
+                self.assertEqual((result['status'], result['severity']), ('FAIL', expected))
+                self.assertEqual(result['test_summary'][0]['gpu_details'][0]['severity'], expected)
+
+    def test_entity_failure_without_any_rated_warning_is_still_isolate(self):
+        unrated = data('Fail')
+        self.assertEqual(parser.classify_results(unrated, 4)['severity'], 'ISOLATE')
+        legacy = data('Fail')
+        legacy['DCGM Diagnostic']['test_categories'][0]['tests'][0]['test_summary'][
+            'warnings'] = ['unrated legacy text']
+        self.assertEqual(parser.classify_results(legacy, 4)['severity'], 'ISOLATE')
+
+    def test_entity_warning_outranks_the_summary_warning(self):
+        item = data('Fail', warnings=[{'error_severity': 2, 'warning': 'fixture'}])
+        item['DCGM Diagnostic']['test_categories'][0]['tests'][0]['test_summary'][
+            'warnings'] = [{'error_severity': 4, 'warning': 'fixture'}]
+        self.assertEqual(parser.classify_results(item, 4)['severity'], 'ISOLATE')
+
     # Integration-necessary additions beyond the ported fixtures.
     def test_legacy_string_warnings_do_not_raise(self):
         result = parser.classify_results(data('Pass', warnings=['legacy text']), 2)
