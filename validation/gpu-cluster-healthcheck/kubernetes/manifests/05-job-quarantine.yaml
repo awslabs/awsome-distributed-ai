@@ -135,9 +135,11 @@ spec:
             requests:
               cpu: "2"
               memory: 4Gi
+            # DCGM 4.8 Level 4 peaked at 10.7 GiB in this container on
+            # p7n-verarubin.88xlarge (64 KB pages); with 8Gi it was OOMKilled.
             limits:
               cpu: "8"
-              memory: 8Gi
+              memory: 16Gi
 
           volumeMounts:
             - name: dev
