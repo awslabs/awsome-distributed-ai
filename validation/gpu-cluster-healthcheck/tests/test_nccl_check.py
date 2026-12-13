@@ -810,6 +810,8 @@ log_result "6-efa-loopback" "PASS" "new execution"
         for instance, expected in [('p4d.24xlarge', '8|4|true|efa'),
                                    ('p5en.48xlarge', '8|16|true|efa'),
                                    ('p6-b200.48xlarge', '8|8|true|efa'),
+                                   ('p7-verarubin.88xlarge', '4|2|true|efa'),
+                                   ('p7n-verarubin.88xlarge', '4|10|true|efa'),
                                    ('g7.24xlarge', '4|1|false|efa'),
                                    ('g7.48xlarge', '8|2|false|efa'),
                                    ('g7e.48xlarge', '8|4|false|efa'),
@@ -981,6 +983,137 @@ log_result "6-efa-loopback" "PASS" "new execution"
             with self.subTest(profile=expected):
                 self.assertIn(expected, (SUITE / 'instance-profiles.conf').read_text().splitlines())
                 self.assertIn(expected, (SUITE / 'kubernetes/manifests/01-configmap.yaml').read_text())
+
+    def test_p7_verarubin_profiles_and_kubernetes_copy(self):
+        configmap = [line.strip() for line in
+                     (SUITE / 'kubernetes/manifests/01-configmap.yaml').read_text().splitlines()]
+        for expected in ('p7-verarubin.88xlarge|4|2|true|efa',
+                         'p7n-verarubin.88xlarge|4|10|true|efa'):
+            with self.subTest(profile=expected):
+                self.assertIn(expected, (SUITE / 'instance-profiles.conf').read_text().splitlines())
+                self.assertIn(expected, configmap)
+
+
+class TopologyFabricTests(unittest.TestCase):
+    """Check 3 fabric step, with all GPU and process commands mocked.
+
+    The topology matrix and every fabric line other than
+    ``Completed, Success`` are synthetic, not captured output.
+    """
+
+    # systemctl in the Ubuntu 24.04 based image with the host PID namespace:
+    # the binary is there, systemd is not. Modeled on what that image returned
+    # for the commands the checks use.
+    NO_SYSTEMD = '''case "$1" in
+--version) exit 0;;
+list-unit-files) echo "0 unit files listed."; exit 1;;
+*) echo "Running in chroot, ignoring command '$1'" >&2;;
+esac'''
+    # A reachable systemd whose Fabric Manager unit is installed and inactive.
+    INACTIVE_UNIT = '''case "$1" in
+--version) exit 0;;
+show) echo "Version=255";;
+list-unit-files) echo "nvidia-fabricmanager.service enabled enabled";;
+is-active) echo inactive; exit 3;;
+*) exit 1;;
+esac'''
+
+    def run_check(self, instance, gpus, fabric, systemctl=NO_SYSTEMD, pgrep='exit 1'):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'topo.txt').write_text(
+                '\t' + '\t'.join(f'GPU{i}' for i in range(gpus)) + '\n' + ''.join(
+                    f'GPU{i}\t' + '\t'.join(' X ' if i == j else 'NV4' for j in range(gpus)) + '\n'
+                    for i in range(gpus)))
+            if fabric is None:
+                query = 'echo \'Field "fabric.state" is not a valid field to query.\'; exit 2'
+            else:
+                (root / 'fabric.txt').write_text(fabric)
+                query = 'exec /bin/cat "$TEST_ROOT/fabric.txt"'
+            commands = {
+                'nvidia-smi': '''case "$*" in
+"topo -m") exec /bin/cat "$TEST_ROOT/topo.txt";;
+"--query-gpu=index,fabric.state,fabric.status --format=csv,noheader") ''' + query + ''';;
+*) exit 91;;
+esac''',
+                'systemctl': systemctl,
+                'pgrep': pgrep,
+                'curl': 'exit 92',
+                'ec2-metadata': 'exit 92',
+            }
+            for name, body in commands.items():
+                executable = root / name
+                executable.write_text('#!/bin/sh\n' + body + '\n')
+                executable.chmod(0o755)
+            env = {k: v for k, v in os.environ.items()
+                   if not k.startswith(('SLURM_', 'EXPECTED_', 'INSTANCE_', 'HEALTHCHECK_',
+                                        'DRY_RUN', 'NVLINK_'))}
+            env.update(PATH=f'{root}:/usr/bin:/bin', INSTANCE_TYPE=instance,
+                       TEST_ROOT=str(root), RESULTS_DIR=str(root / 'results'))
+            result = subprocess.run(['bash', str(SUITE / 'checks/3-topology-check.sh')],
+                                    env=env, text=True, capture_output=True, timeout=20)
+            self.last_output = result.stdout + result.stderr
+            saved = root / 'results/fabric-state.txt'
+            self.last_fabric = saved.read_text() if saved.exists() else None
+            report = json.loads((root / 'results/check-3-topology-check.json').read_text())
+            return result.returncode, report
+
+    def test_verarubin_passes_without_fabric_manager_when_gpus_are_registered(self):
+        fabric = ''.join(f'{i}, Completed, Success\n' for i in range(4))
+        for instance in ('p7-verarubin.88xlarge', 'p7n-verarubin.88xlarge'):
+            with self.subTest(instance=instance):
+                rc, report = self.run_check(instance, 4, fabric)
+                self.assertEqual((rc, report['status']), (0, 'PASS'), self.last_output)
+                self.assertEqual(self.last_fabric, fabric)
+                self.assertNotIn('nvidia-fabricmanager', self.last_output)
+
+    def test_verarubin_fails_unless_every_gpu_is_registered(self):
+        good = ['0, Completed, Success\n', '1, Completed, Success\n',
+                '2, Completed, Success\n', '3, Completed, Success\n']
+        cases = {
+            'state': (good[:2] + ['2, In Progress, Success\n'] + good[3:], 3, 4),
+            'status': (good[:2] + ['2, Completed, Failure\n'] + good[3:], 3, 4),
+            'missing line': (good[:3], 3, 3),
+            'repeated line': (good[:1] * 4, 1, 4),
+            'index outside the profile': (good[:3] + ['4, Completed, Success\n'], 3, 4),
+            'not an index': (good[:3] + ['GPU3, Completed, Success\n'], 3, 4),
+            'additional line': (good + ['3, In Progress, Success\n'], 4, 5),
+            'no output': ([], 0, 0),
+        }
+        for name, (lines, registered, count) in cases.items():
+            with self.subTest(case=name):
+                rc, report = self.run_check('p7n-verarubin.88xlarge', 4, ''.join(lines))
+                self.assertNotEqual(rc, 0)
+                self.assertEqual((report['status'], report['severity']), ('FAIL', 'RESET'))
+                self.assertIn(f'{registered} of 4 GPUs registered with the NVLink fabric '
+                              f'(state Completed, status Success) in {count} line(s)',
+                              self.last_output)
+
+    def test_verarubin_fails_when_the_fabric_query_fails(self):
+        rc, report = self.run_check('p7n-verarubin.88xlarge', 4, None)
+        self.assertNotEqual(rc, 0)
+        self.assertEqual((report['status'], report['severity']), ('FAIL', 'RESET'))
+        self.assertIn('nvidia-smi fabric state query failed', self.last_output)
+        # The saved file holds this run's output, not an earlier good one.
+        self.assertIn('not a valid field', self.last_fabric or '')
+
+    def test_other_nvlink_types_still_fail_without_a_fabric_manager_process(self):
+        # systemctl without systemd must not turn the process check into a skip.
+        fabric = ''.join(f'{i}, Completed, Success\n' for i in range(8))
+        rc, report = self.run_check('p5.48xlarge', 8, fabric)
+        self.assertNotEqual(rc, 0)
+        self.assertEqual((report['status'], report['severity']), ('FAIL', 'RESET'))
+        self.assertIn('nvidia-fabricmanager process not detected', self.last_output)
+        self.assertIsNone(self.last_fabric)
+
+    def test_other_nvlink_types_still_use_the_systemd_unit_when_systemd_answers(self):
+        fabric = ''.join(f'{i}, Completed, Success\n' for i in range(8))
+        rc, report = self.run_check('p5.48xlarge', 8, fabric,
+                                    systemctl=self.INACTIVE_UNIT, pgrep='echo 4242')
+        self.assertNotEqual(rc, 0)
+        self.assertEqual((report['status'], report['severity']), ('FAIL', 'RESET'))
+        self.assertIn('nvidia-fabricmanager service is not running (status: inactive)',
+                      self.last_output)
 
 
 if __name__ == '__main__':

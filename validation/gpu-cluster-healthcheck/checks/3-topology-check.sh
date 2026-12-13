@@ -89,27 +89,58 @@ run_check() {
         fi
 
         # Step 3a: Check Fabric Manager status
-        log_info "Checking nvidia-fabricmanager service status"
-        if systemctl_available; then
-            if systemctl list-unit-files nvidia-fabricmanager.service 2>/dev/null | grep -q nvidia-fabricmanager; then
-                local fm_status
-                fm_status=$(systemctl is-active nvidia-fabricmanager 2>/dev/null || true)
-                if [[ "${fm_status}" != "active" ]]; then
-                    check_fail "${CHECK_NAME}" \
-                        "nvidia-fabricmanager service is not running (status: ${fm_status})" "RESET"
-                    failures=$((failures + 1))
-                else
-                    log_verbose "nvidia-fabricmanager is active"
-                fi
+        if [[ "${INSTANCE_TYPE}" == *"verarubin"* ]]; then
+            # NVL72: the NVLink switches serve the whole UltraServer and are
+            # not devices of this instance, so this step does not rely on a
+            # Fabric Manager here. Every GPU must have registered with the
+            # fabric instead.
+            log_info "Checking GPU fabric registration"
+            local fabric_output fabric_lines registered fabric_exit=0
+            fabric_output=$(nvidia-smi --query-gpu=index,fabric.state,fabric.status \
+                --format=csv,noheader 2>&1) || fabric_exit=$?
+            echo "${fabric_output}" > "${RESULTS_DIR}/fabric-state.txt"
+            # Expected: one line "<index>, Completed, Success" for each GPU
+            # index of the profile, and no other line.
+            read -r registered fabric_lines < <(awk -F',' -v gpus="${EXPECTED_GPU_COUNT}" '
+                {for (i = 1; i <= NF; i++) gsub(/^[[:space:]]+|[[:space:]]+$/, "", $i)}
+                $0 == "" {next}
+                {lines++}
+                NF == 3 && $1 ~ /^[0-9]+$/ && $1 + 0 < gpus && $2 == "Completed" && $3 == "Success" && !seen[$1 + 0]++ {n++}
+                END {print n + 0, lines + 0}' <<< "${fabric_output}")
+            if [[ "${fabric_exit}" -ne 0 ]]; then
+                check_fail "${CHECK_NAME}" \
+                    "nvidia-smi fabric state query failed: ${fabric_output}" "RESET"
+                failures=$((failures + 1))
+            elif [[ "${registered}" -ne "${EXPECTED_GPU_COUNT}" || "${fabric_lines}" -ne "${EXPECTED_GPU_COUNT}" ]]; then
+                check_fail "${CHECK_NAME}" \
+                    "${registered} of ${EXPECTED_GPU_COUNT} GPUs registered with the NVLink fabric (state Completed, status Success) in ${fabric_lines} line(s) of query output" "RESET"
+                failures=$((failures + 1))
             else
-                log_verbose "nvidia-fabricmanager service not found -- skipping"
+                log_verbose "All ${registered} GPUs registered with the NVLink fabric"
             fi
-        elif pgrep -f "nv-fabricmanager" > /dev/null 2>&1; then
-            log_verbose "nvidia-fabricmanager is running (detected via pgrep)"
         else
-            check_fail "${CHECK_NAME}" \
-                "nvidia-fabricmanager process not detected" "RESET"
-            failures=$((failures + 1))
+            log_info "Checking nvidia-fabricmanager service status"
+            if systemctl_available; then
+                if systemctl list-unit-files nvidia-fabricmanager.service 2>/dev/null | grep -q nvidia-fabricmanager; then
+                    local fm_status
+                    fm_status=$(systemctl is-active nvidia-fabricmanager 2>/dev/null || true)
+                    if [[ "${fm_status}" != "active" ]]; then
+                        check_fail "${CHECK_NAME}" \
+                            "nvidia-fabricmanager service is not running (status: ${fm_status})" "RESET"
+                        failures=$((failures + 1))
+                    else
+                        log_verbose "nvidia-fabricmanager is active"
+                    fi
+                else
+                    log_verbose "nvidia-fabricmanager service not found -- skipping"
+                fi
+            elif pgrep -f "nv-fabricmanager" > /dev/null 2>&1; then
+                log_verbose "nvidia-fabricmanager is running (detected via pgrep)"
+            else
+                check_fail "${CHECK_NAME}" \
+                    "nvidia-fabricmanager process not detected" "RESET"
+                failures=$((failures + 1))
+            fi
         fi
 
         # Step 3b: Query NVLink error counters

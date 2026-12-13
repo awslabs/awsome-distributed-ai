@@ -29,6 +29,8 @@ data:
     p5e.48xlarge|8|32|true|efa
     p5en.48xlarge|8|16|true|efa
     p6-b200.48xlarge|8|8|true|efa
+    p7-verarubin.88xlarge|4|2|true|efa
+    p7n-verarubin.88xlarge|4|10|true|efa
     g6.48xlarge|8|1|false|efa
     g7.48xlarge|8|2|false|efa
     g7.24xlarge|4|1|false|efa

@@ -4,6 +4,10 @@
 
 `NvidiaXidTests` invokes the real Check 0 entrypoint with synthetic command output. GPU queries, kernel-log reads and device-use queries are mocked. These tests do not induce a GPU fault. They check that only the destination of a well-formed Xid 154 transition contributes to its severity, that another Xid's payload is not parsed as Xid 154, and that raw log lines and unrelated severe events remain intact. A transition to None remains a historical MONITOR warning, not a current-health or recovery-success claim.
 
+## Check 3 fabric registration
+
+`TopologyFabricTests` invokes the real Check 3 entrypoint with mocked `nvidia-smi`, `systemctl` and `pgrep`. It covers the P7-VeraRubin branch, which reads GPU fabric registration instead of looking for a Fabric Manager: every GPU registered, a GPU with another state or status, a missing, repeated or additional line, an index that is not a GPU of the profile, and a failed query. For `p5.48xlarge` it covers two cases: a `systemctl` binary with no systemd behind it, modeled on the Ubuntu 24.04 based image run with the host PID namespace, where a missing Fabric Manager process must still fail, and a systemd that answers, where the unit state decides. The topology matrix and the fabric lines are synthetic. These tests do not show what a P7-VeraRubin instance reports.
+
 ## Check 5 regression fixtures
 
 Run `python3 -B -m unittest discover -s tests -v` from the suite directory.
