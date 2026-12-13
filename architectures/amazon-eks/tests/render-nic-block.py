@@ -11,7 +11,7 @@ type does not have resolve to AWS::NoValue.
 Writing 31 near-identical blocks by hand is not reviewable in a diff, so this script emits them
 and tests/lint-templates.sh fails when the committed block differs from the render. Edit this
 script, run it, and paste the output between the markers in
-assets/eks-add-gpu-nodegroup.yaml.
+cfn/eks-add-gpu-nodegroup.yaml.
 
 Two properties differ per instance type and both come from the NicLayout mapping in that
 template rather than from a branch here:

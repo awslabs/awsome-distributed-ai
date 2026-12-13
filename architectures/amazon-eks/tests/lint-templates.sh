@@ -25,11 +25,11 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"   # architectures/amazon-eks
 cd "$ROOT"
 
-PREREQ_T="assets/eks-cluster-prerequisites.yaml"
-CLUSTER_T="assets/eks-cluster.yaml"
-GPU_T="assets/eks-add-gpu-nodegroup.yaml"
-ROOT_T="assets/eks-gpu-cluster-deploy-all.yaml"
-AMI_T="assets/eks-gpu-node-ami.yaml"
+PREREQ_T="cfn/eks-cluster-prerequisites.yaml"
+CLUSTER_T="cfn/eks-cluster.yaml"
+GPU_T="cfn/eks-add-gpu-nodegroup.yaml"
+ROOT_T="cfn/eks-gpu-cluster-deploy-all.yaml"
+AMI_T="cfn/eks-gpu-node-ami.yaml"
 ALL_T=("$PREREQ_T" "$CLUSTER_T" "$GPU_T" "$ROOT_T" "$AMI_T")
 PUBLISH_MANIFEST="../../.github/template-publish-manifest.yml"
 RENDER="tests/render-nic-block.py"
@@ -687,7 +687,7 @@ for t in "${ALL_T[@]}"; do
   [ -f "$t" ] || continue
   size=$(wc -c < "$t" | tr -d ' ')
   base=$(basename "$t")
-  if grep -q -- "--template-body file://assets/$base" README.md 2>/dev/null; then
+  if grep -q -- "--template-body file://cfn/$base" README.md 2>/dev/null; then
     if [ "$size" -gt 51200 ]; then
       fail 3 "README.md deploys $base with --template-body, but it is $size bytes and the limit is 51,200; use --template-url"
       body_problems=$((body_problems + 1))

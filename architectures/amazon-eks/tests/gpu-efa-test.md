@@ -34,7 +34,7 @@ libfabric with the EFA provider under `/opt/amazon/efa`, `aws-ofi-nccl` and the 
 
 ```bash
 cd architectures/amazon-eks
-aws s3 sync assets/ "s3://$BUCKET/templates/amazon-eks/" --exclude '*' --include '*.yaml'
+aws s3 sync cfn/ "s3://$BUCKET/templates/amazon-eks/" --exclude '*' --include '*.yaml'
 aws cloudformation create-stack \
   --stack-name "$STACK" --region "$REGION" \
   --template-url "https://$BUCKET.s3.amazonaws.com/templates/amazon-eks/eks-gpu-cluster-deploy-all.yaml" \
@@ -104,7 +104,7 @@ python3 - <<'PY'
 import yaml
 class Loader(yaml.SafeLoader): pass
 Loader.add_multi_constructor("!", lambda loader, suffix, node: None)   # ignore !Ref, !If, ...
-doc = yaml.load(open("assets/eks-add-gpu-nodegroup.yaml"), Loader=Loader)
+doc = yaml.load(open("cfn/eks-add-gpu-nodegroup.yaml"), Loader=Loader)
 for table in ("GpuCount", "NicLayout"):
     print(table, "->", doc["Mappings"][table].get("g7e.12xlarge", "MISSING"))
 PY

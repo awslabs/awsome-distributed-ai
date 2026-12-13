@@ -2,8 +2,8 @@
 
 This directory provides CloudFormation templates that create an Amazon EKS cluster with an EFA-enabled GPU node group for distributed training and inference, and the eksctl manifests that preceded them.
 
-- [`assets/eks-gpu-cluster-deploy-all.yaml`](./assets/eks-gpu-cluster-deploy-all.yaml): one-click CloudFormation stack (VPC, EKS cluster, system node group, GPU node group, device plugins, optional node AMI and FSx for Lustre). It creates the four templates below as nested stacks.
-- [`assets/eks-cluster-prerequisites.yaml`](./assets/eks-cluster-prerequisites.yaml), [`assets/eks-cluster.yaml`](./assets/eks-cluster.yaml), [`assets/eks-add-gpu-nodegroup.yaml`](./assets/eks-add-gpu-nodegroup.yaml), [`assets/eks-gpu-node-ami.yaml`](./assets/eks-gpu-node-ami.yaml): the same deploy split by concern, each also useful on its own. See [section 10](#10-deploying-a-single-template).
+- [`cfn/eks-gpu-cluster-deploy-all.yaml`](./cfn/eks-gpu-cluster-deploy-all.yaml): one-click CloudFormation stack (VPC, EKS cluster, system node group, GPU node group, device plugins, optional node AMI and FSx for Lustre). It creates the four templates below as nested stacks.
+- [`cfn/eks-cluster-prerequisites.yaml`](./cfn/eks-cluster-prerequisites.yaml), [`cfn/eks-cluster.yaml`](./cfn/eks-cluster.yaml), [`cfn/eks-add-gpu-nodegroup.yaml`](./cfn/eks-add-gpu-nodegroup.yaml), [`cfn/eks-gpu-node-ami.yaml`](./cfn/eks-gpu-node-ami.yaml): the same deploy split by concern, each also useful on its own. See [section 10](#10-deploying-a-single-template).
 - [`eksctl/`](./eksctl/): eksctl cluster manifests for the same topology, kept for users who manage clusters with eksctl. See [section 5](#5-eksctl-manifests).
 
 ## 1. Architecture
@@ -247,7 +247,7 @@ A Capacity Block node group adds one more constraint: EKS refuses to change its 
 The quick-create link and the `Launch` button read the templates from the public bucket, which holds the version on `main`. The root creates its children by URL, so testing a change means publishing the set somewhere first and pointing the root at it with `S3BucketName` and `S3KeyPrefix`:
 
 ```bash
-aws s3 sync assets/ "s3://$BUCKET/templates/amazon-eks/" --exclude '*' --include '*.yaml'
+aws s3 sync cfn/ "s3://$BUCKET/templates/amazon-eks/" --exclude '*' --include '*.yaml'
 aws cloudformation create-stack --stack-name "$STACK" \
   --template-url "https://$BUCKET.s3.amazonaws.com/templates/amazon-eks/eks-gpu-cluster-deploy-all.yaml" \
   --capabilities CAPABILITY_IAM --parameters \
@@ -274,14 +274,14 @@ Known limits: the GPU instance type is fixed when the node group is created (sec
 
 ## 10. Deploying a single template
 
-Each of the four child templates deploys on its own. The one that stands alone most usefully is [`assets/eks-add-gpu-nodegroup.yaml`](./assets/eks-add-gpu-nodegroup.yaml): it adds a GPU node group, its device plugins and their verification to a cluster that already exists, in a VPC with an EFA-capable security group. Pass `KubectlVersion` within one minor of the cluster's version, because the bootstrap downloads that `kubectl`; the node AMI follows the cluster's version whatever `KubernetesVersion` says. `HelmVersion`, `NvidiaDevicePluginChartVersion` and `EfaDevicePluginChartVersion` are parameters too, with the versions this architecture was tested with as their defaults.
+Each of the four child templates deploys on its own. The one that stands alone most usefully is [`cfn/eks-add-gpu-nodegroup.yaml`](./cfn/eks-add-gpu-nodegroup.yaml): it adds a GPU node group, its device plugins and their verification to a cluster that already exists, in a VPC with an EFA-capable security group. Pass `KubectlVersion` within one minor of the cluster's version, because the bootstrap downloads that `kubectl`; the node AMI follows the cluster's version whatever `KubernetesVersion` says. `HelmVersion`, `NvidiaDevicePluginChartVersion` and `EfaDevicePluginChartVersion` are parameters too, with the versions this architecture was tested with as their defaults.
 
 ```bash
 CLUSTER=my-cluster
 aws cloudformation create-stack \
   --stack-name my-cluster-gpu \
   --region "$AWS_REGION" \
-  --template-body file://assets/eks-add-gpu-nodegroup.yaml \
+  --template-body file://cfn/eks-add-gpu-nodegroup.yaml \
   --capabilities CAPABILITY_IAM \
   --parameters \
     ParameterKey=ClusterName,ParameterValue=$CLUSTER \

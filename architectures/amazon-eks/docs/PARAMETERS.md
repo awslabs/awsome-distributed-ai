@@ -1,6 +1,6 @@
 # Parameters
 
-Every parameter of the five templates in [`../assets`](../assets). The root template
+Every parameter of the five templates in [`../cfn`](../cfn). The root template
 (`eks-gpu-cluster-deploy-all.yaml`) exposes the ones an operator chooses and passes the rest between
 the child stacks.
 
