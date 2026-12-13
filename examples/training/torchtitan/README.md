@@ -12,3 +12,8 @@ torchtitan offers several advanced capabilities:
 - [Optimized Checkpointing Efficiency](https://discuss.pytorch.org/t/distributed-w-torchtitan-optimizing-checkpointing-efficiency-with-pytorch-dcp/211250) with PyTorch DCP
 - [Zero-Bubble Pipeline Parallelism](https://discuss.pytorch.org/t/distributed-w-torchtitan-training-with-zero-bubble-pipeline-parallelism/214420)
 - [Context Parallelism for training long context LLMs](https://discuss.pytorch.org/t/distributed-w-torchtitan-breaking-barriers-training-long-context-llms-with-1m-sequence-length-in-pytorch-using-context-parallel/215082/1) (with 1M Sequence Length)
+
+## How to run
+
+- [Slurm](slurm/README.md): torchtitan release `v0.2.2` in a Python virtual environment on a Slurm cluster.
+- [Amazon EKS on P7-VeraRubin](kubernetes/README.md): a Kubeflow Trainer TrainJob that runs the torchtitan of the NGC PyTorch container.
