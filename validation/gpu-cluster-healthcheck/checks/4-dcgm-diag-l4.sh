@@ -118,8 +118,10 @@ run_check() {
     # Also check for dcgm-exporter running as container/process. It is not
     # ours to kill: an externally managed exporter (container, supervisor,
     # another operator) would be restarted mid-test or lose telemetry silently.
+    # Match the process name: -f also matches any command line that only
+    # mentions the exporter, such as the shell that runs this check.
     local exporter_pids
-    exporter_pids=$(pgrep -f "dcgm-exporter" 2>/dev/null || true)
+    exporter_pids=$(pgrep -x "dcgm-exporter" 2>/dev/null || true)
     if [[ -n "${exporter_pids}" ]]; then
         check_fail "${CHECK_NAME}" \
             "Stop the externally managed dcgm-exporter before L4; PIDs: ${exporter_pids}" "RESET"

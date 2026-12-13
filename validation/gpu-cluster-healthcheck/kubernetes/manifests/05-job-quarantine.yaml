@@ -69,10 +69,11 @@ spec:
               kubectl label node "${NODE}" \
                   "${LABEL_PREFIX}/mode=quarantine" --overwrite
 
-              # Run DCGM L4 (check 4)
+              # Run DCGM L4 (check 4). L4 can run longer than the
+              # orchestrator's default per-check timeout (900 s).
               echo "--- Running DCGM L4 diagnostics ---"
               /opt/gpu-healthcheck/gpu-healthcheck.sh \
-                  --check 4 --exclusive --json || true
+                  --check 4 --exclusive --json --timeout 10800 || true
 
               # Run EFA loopback (check 6)
               echo "--- Running EFA loopback ---"
@@ -86,6 +87,15 @@ spec:
               SEVERITY="${RESULT##*:}"
 
               echo "=== Result: status=${STATUS}, severity=${SEVERITY} ==="
+
+              # The results directory is removed with the pod: keep the
+              # result files in the pod log.
+              for f in "${RESULTS_DIR}"/*.json; do
+                  [[ -f "${f}" ]] || continue
+                  echo "--- ${f} ---"
+                  cat "${f}"
+                  echo
+              done
 
               # Patch node labels
               kubectl label node "${NODE}" \
