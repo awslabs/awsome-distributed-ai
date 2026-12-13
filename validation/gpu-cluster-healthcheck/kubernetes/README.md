@@ -41,7 +41,7 @@ The Kubernetes deployment consists of three components:
 
 ## Prerequisites
 
-- Amazon EKS cluster with GPU nodes (p4d, p5, p5e, p5en, p6-b200)
+- Amazon EKS cluster with GPU nodes (p4d, p5, p5e, p5en, p6-b200, p7-verarubin, p7n-verarubin)
 - [NVIDIA GPU Operator](https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/latest/amazon-eks.html) or standalone [NVIDIA device plugin](https://github.com/NVIDIA/k8s-device-plugin)
 - [EFA device plugin](https://github.com/aws/eks-charts/tree/master/stable/aws-efa-k8s-device-plugin) for EFA-equipped instances
 - `kubectl` configured with cluster access
@@ -61,6 +61,15 @@ docker build -f kubernetes/Dockerfile -t gpu-healthcheck:latest .
 aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin <ACCOUNT>.dkr.ecr.us-east-1.amazonaws.com
 docker tag gpu-healthcheck:latest <ACCOUNT>.dkr.ecr.us-east-1.amazonaws.com/gpu-healthcheck:latest
 docker push <ACCOUNT>.dkr.ecr.us-east-1.amazonaws.com/gpu-healthcheck:latest
+```
+
+The image must match the CPU architecture of the nodes it runs on. P7-VeraRubin nodes are arm64 and have Rubin GPUs, so build their image for `linux/arm64` on the DCGM 4.8.0 base image instead. DCGM 4.8.0 is the first release whose release notes list diagnostic profiles for Rubin GPUs. Give this image a tag of its own, because it does not run on x86_64 nodes, and use that tag in step 2:
+
+```bash
+docker buildx build --platform linux/arm64 \
+    --build-arg DCGM_IMAGE_TAG=4.8.0-ubuntu24.04 \
+    -f kubernetes/Dockerfile \
+    -t <ACCOUNT>.dkr.ecr.us-east-1.amazonaws.com/gpu-healthcheck:p7-verarubin --push .
 ```
 
 ### 2. Update Image References

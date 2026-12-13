@@ -96,6 +96,11 @@ spec:
             # Results directory inside the container
             - name: RESULTS_DIR
               value: /tmp/gpu-healthcheck-agent
+            # Log file of an nv-hostengine that the checks start in this pod.
+            # DCGM 4.8 creates its diagnostic directory next to that file, and
+            # the default, /var/log, is the host's and mounted read-only.
+            - name: __DCGM_DBG_FILE
+              value: /tmp/nv-hostengine.log
 
           securityContext:
             privileged: true

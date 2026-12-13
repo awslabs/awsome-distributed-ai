@@ -114,6 +114,13 @@ spec:
           securityContext:
             privileged: true
 
+          env:
+            # Log file of the nv-hostengine that check 4 starts in this pod.
+            # DCGM 4.8 creates its diagnostic directory next to that file, and
+            # the default, /var/log, is the host's and mounted read-only.
+            - name: __DCGM_DBG_FILE
+              value: /tmp/nv-hostengine.log
+
           resources:
             requests:
               cpu: "2"
