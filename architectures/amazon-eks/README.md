@@ -2,8 +2,9 @@
 
 This directory provides CloudFormation templates that create an Amazon EKS cluster with an EFA-enabled GPU node group for distributed training and inference, and the eksctl manifests that preceded them.
 
-- [`cfn/eks-gpu-cluster-deploy-all.yaml`](./cfn/eks-gpu-cluster-deploy-all.yaml): one-click CloudFormation stack (VPC, EKS cluster, system node group, GPU node group, device plugins, optional node AMI and FSx for Lustre). It creates the four templates below as nested stacks.
+- [`cfn/eks-gpu-cluster-deploy-all.yaml`](./cfn/eks-gpu-cluster-deploy-all.yaml): one-click CloudFormation stack (VPC, EKS cluster, system node group, GPU node group, device plugins, optional node AMI and FSx for Lustre). It creates the four templates in the next item as nested stacks.
 - [`cfn/eks-cluster-prerequisites.yaml`](./cfn/eks-cluster-prerequisites.yaml), [`cfn/eks-cluster.yaml`](./cfn/eks-cluster.yaml), [`cfn/eks-add-gpu-nodegroup.yaml`](./cfn/eks-add-gpu-nodegroup.yaml), [`cfn/eks-gpu-node-ami.yaml`](./cfn/eks-gpu-node-ami.yaml): the same deploy split by concern, each also useful on its own. See [section 10](#10-deploying-a-single-template).
+- [`cfn/eks-add-ultraserver-nodegroup.yaml`](./cfn/eks-add-ultraserver-nodegroup.yaml): a self-managed node group of NVLink UltraServer instances (P7n-VeraRubin, P6e-GB200) for a cluster that already exists, with a node subnet it creates in the zone of the capacity, deployed on its own; the root does not create it. See [section 11](#11-nvlink-ultraserver-node-groups).
 - [`eksctl/`](./eksctl/): eksctl cluster manifests for the same topology, kept for users who manage clusters with eksctl. See [section 5](#5-eksctl-manifests).
 
 ## 1. Architecture
@@ -76,6 +77,8 @@ The `KubeconfigCommand` stack output contains the first command with the stack's
 | `p6-b300.48xlarge` | 8 | 17 | 16 (card 0 is ENA only) |  |
 
 `Launched` records where and when a type passed the hardware procedure in [`tests/gpu-efa-test.md`](./tests/gpu-efa-test.md) from this template; a type without an entry has only been checked against `ec2:DescribeInstanceTypes`.
+
+NVLink UltraServer types (`p7n-verarubin.88xlarge`, `p6e-gb200.36xlarge`) are not in this table: `eks-add-gpu-nodegroup.yaml` does not offer them, and [section 11](#11-nvlink-ultraserver-node-groups) covers them with their own template.
 
 To add a type, append a `NicLayout` entry with `Cards`, `EfaInterfaces`, `PrimaryEfa` and `SecondaryDeviceIndex`, a `GpuCount` entry, and the type to `GpuInstanceType.AllowedValues`. `tests/lint-templates.sh` checks the card and EFA counts against `ec2:DescribeInstanceTypes` and refuses a type that has a row in one mapping and not the other; the per-card interface blocks are emitted by `tests/render-nic-block.py` rather than edited by hand.
 
@@ -171,7 +174,7 @@ A build from a recipe you maintain logs under the log group Image Builder names 
 
 ## 4. Parameters
 
-The parameters below decide a deploy. [`docs/PARAMETERS.md`](./docs/PARAMETERS.md) is the full reference: every parameter of all five templates, with its default and what it affects.
+The parameters below decide a deploy. [`docs/PARAMETERS.md`](./docs/PARAMETERS.md) is the full reference: every parameter of all six templates, with its default and what it affects.
 
 | Parameter | Default | Description |
 |---|---|---|
@@ -306,3 +309,175 @@ helm upgrade aws-efa-k8s-device-plugin eks/aws-efa-k8s-device-plugin -n kube-sys
 ```
 
 Deleting one of these stacks while the cluster stays leaves three things on the cluster: the two Helm releases, which the other node groups keep using; the `prepull-` DaemonSet in `kube-system` named after the node group when `PrePullImage` was set, now matching no node; and the access entry EKS created for the node role, which EKS does not remove with the node group and whose role, named after the stack, no longer exists. `aws eks list-access-entries --cluster-name "$CLUSTER"` lists it, and `aws eks delete-access-entry` removes it. Delete these stacks before the cluster itself: the tool that created the cluster deletes only the node groups it created, and EKS refuses to delete a cluster that still has one (`Cluster has nodegroups attached`).
+
+## 11. NVLink UltraServer node groups
+
+The UltraServers this section covers are sets of instances whose GPUs share one NVLink domain. A `u-p7n-verarubinx72` UltraServer is 18 `p7n-verarubin.88xlarge` instances with 4 Rubin GPUs each, 72 GPUs in all ([P7 instances](https://aws.amazon.com/ec2/instance-types/p7/)). P6e-GB200 comes as `u-p6e-gb200x72` with 72 GPUs and `u-p6e-gb200x36` with 36, made of `p6e-gb200.36xlarge` instances with 4 GPUs each ([P6 instances](https://aws.amazon.com/ec2/instance-types/p6/), [accelerated computing specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/ac.html)). The CPUs are NVIDIA Vera on P7n-VeraRubin and NVIDIA Grace on P6e-GB200, and the nodes boot arm64 AMIs. A process reaches GPU memory on another instance of its UltraServer over NVLink through IMEX, which a job on a single instance does not need ([MNNVL User Guide](https://docs.nvidia.com/multi-node-nvlink-systems/mnnvl-user-guide/overview.html)).
+
+[`cfn/eks-add-ultraserver-nodegroup.yaml`](./cfn/eks-add-ultraserver-nodegroup.yaml) adds a node group of one of these types to a cluster that already exists, and is deployed on its own, the way [section 10](#10-deploying-a-single-template) deploys `eks-add-gpu-nodegroup.yaml`. It is a self-managed node group: the stack creates a subnet for the nodes, an IAM role with its instance profile, an EKS access entry for that role, a launch template and an Auto Scaling group. An Amazon Linux 2027 node registers under its instance ID by default, which fits an access entry of type `EC2`, whose user name is `system:node:{{SessionName}}` ([Amazon Linux 2027 preview notice](https://github.com/awslabs/amazon-eks-ami/issues/2849), [access entry types](https://docs.aws.amazon.com/eks/latest/userguide/creating-access-entries.html)). As of 2026-12-13 `AWS::EKS::Nodegroup` has no Amazon Linux 2027 `AmiType` ([AWS::EKS::Nodegroup](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/aws-resource-eks-nodegroup.html)), so a managed node group takes this AMI only as a custom AMI, and EKS creates a managed node group's access entry with the type `EC2_LINUX`, for which the node has to register under its private DNS name instead ([eksctl custom AMI support](https://github.com/eksctl-io/eksctl/blob/v0.234.0/userdocs/src/usage/custom-ami-support.md)). The template uses a self-managed group so that the nodes keep the AMI's default name: it states the AMI, the role and the `EC2` entry itself, and it creates the entry before the Auto Scaling group. The root template `eks-gpu-cluster-deploy-all.yaml` does not include this template, because the root always creates the generic GPU node group and installs the `nvdp` NVIDIA device plugin release, which would run beside the GPU Operator's device plugin on the UltraServer nodes.
+
+The template does not offer `p7-verarubin.88xlarge`, which AWS lists for deployments within a single UltraServer, with `p7n-verarubin.88xlarge` for deployments that span several ([P7 instances](https://aws.amazon.com/ec2/instance-types/p7/)).
+
+### IMEX and ComputeDomains
+
+IMEX (NVIDIA Internode Memory Exchange) is the `nvidia-imex` daemon. It maps GPU memory over NVLink between the GPUs of an NVLink domain: the daemons exchange the mapping information over TCP and gRPC on the Ethernet network, and the memory reads and writes go over NVLink. A process uses the domain through an IMEX channel, a character device under `/dev/nvidia-caps-imex-channels/`, and a CUDA application that can open the channel can share GPU memory with processes on the other nodes ([MNNVL User Guide](https://docs.nvidia.com/multi-node-nvlink-systems/mnnvl-user-guide/overview.html), [NVIDIA Vera Rubin Kubernetes blog](https://developer.nvidia.com/blog/making-kubernetes-ai-ready-for-nvidia-vera-rubin-on-day-one)).
+
+On Kubernetes the NVIDIA DRA driver runs these daemons. When you create a `ComputeDomain` object (`resource.nvidia.com/v1beta1`), the driver's controller creates a DaemonSet for that domain whose pods each run `nvidia-imex` on their node, and a `ResourceClaimTemplate` for its channel, named by `spec.channel.resourceClaimTemplate.name`; each daemon publishes its address, clique and readiness in a `ComputeDomainClique` object ([ComputeDomains](https://dra-driver-nvidia-gpu.sigs.k8s.io/docs/concepts/compute-domains)). A pod gets the channel through a claim made from that template: add a claim under the pod's `spec.resourceClaims` with `resourceClaimTemplateName` set to that name, and name the claim in the container's `resources.claims`, as the example manifest of the [EKS guide for P6e-GB200](https://docs.aws.amazon.com/eks/latest/userguide/ml-eks-nvidia-ultraserver.html) does. The driver's kubelet plugin then puts the channel device (`/dev/nvidia-caps-imex-channels/chan*`) into the container. NVIDIA describes a ComputeDomain as following the workload: once pods that request it are scheduled onto nodes, the domain forms around them (NVIDIA GPU Operator documentation, "NVIDIA DRA Driver for GPUs").
+
+GPU Feature Discovery, which the GPU Operator runs by default, sets the node label `nvidia.com/gpu.clique` to the GPU fabric's cluster UUID and clique ID. Nodes with the same value reach each other over NVLink, the NVIDIA DRA driver reads the label for the domain's topology, and a job keeps its pods in one NVLink domain with pod affinity on `topologyKey: nvidia.com/gpu.clique` ([EKS guide](https://docs.aws.amazon.com/eks/latest/userguide/ml-eks-nvidia-ultraserver.html), [GPU Feature Discovery labels](https://github.com/NVIDIA/k8s-device-plugin/tree/main/docs/gpu-feature-discovery)). The DRA driver chart can set the label itself with `kubeletPlugin.containers.computeDomains.gpuCliqueLabelEnabled`, which is off by default.
+
+A node serves one ComputeDomain at a time: the EKS guide states that there can be only one ComputeDomain (IMEX channel) per node, and that `channel.allocationMode` must stay `Single`, because `All` can keep the ComputeDomain and its pods from being allocated and scheduled. Two jobs that each need a ComputeDomain therefore run on separate nodes.
+
+`spec.numNodes` is the intended number of IMEX daemons. The CRD that the NVIDIA DRA driver chart 0.5.1 and the GPU Operator chart v26.7.3 both ship defaults it to 0 and recommends 0, and the EKS guide sets it to 0, describing ComputeDomains as elastic from NVIDIA DRA driver v25.8.0. The GPU Operator chart v26.7.0 shipped a copy of the CRD that requires `numNodes` and has no default, and Helm does not install or upgrade a CRD that is already present ([limitations on CRDs](https://helm.sh/docs/topics/charts/#limitations-on-crds)), so a cluster that had that version installed keeps its copy ([NVIDIA Vera Rubin Kubernetes blog](https://developer.nvidia.com/blog/making-kubernetes-ai-ready-for-nvidia-vera-rubin-on-day-one)). Set `numNodes` explicitly in every ComputeDomain, as [`tests/ultraserver-computedomain-check.yaml`](./tests/ultraserver-computedomain-check.yaml) does.
+
+The second part of the launch template's user data runs `systemctl disable --now nvidia-imex.service` and `systemctl mask nvidia-imex.service` on the host, and step 2b of the test procedure reads the unit's state. NVIDIA's instruction for DRA-managed IMEX is to stop, disable and mask the host's static `nvidia-imex` service to prevent ownership conflicts, and a host-managed IMEX daemon and DRA-managed ComputeDomains cannot share a node ([NVIDIA Vera Rubin Kubernetes blog](https://developer.nvidia.com/blog/making-kubernetes-ai-ready-for-nvidia-vera-rubin-on-day-one)).
+
+### Instance types
+
+| Instance type | GPUs | Network cards | Interfaces the template attaches | Node AMI (SSM parameter segment) | Access entry type | Launched |
+|---|---|---|---|---|---|---|
+| `p7n-verarubin.88xlarge` (default) | 4 | 10 | 10: card 0 `efa`, cards 1 to 9 `efa-only` | `amazon-linux-2027/arm64/nvidia-64k` | `EC2` |  |
+| `p6e-gb200.36xlarge` | 4 | 17 | 5: card 0 without `InterfaceType` (ENA), cards 1, 5, 9 and 13 `efa-only` | `amazon-linux-2023/arm64/nvidia` | `EC2_LINUX` |  |
+
+Each interface is at device index 0 of its card, in the subnet the stack creates, with `NodeSecurityGroupId` and `ClusterSecurityGroupId`. The GPU and network card counts come from the EC2 instance type tables ([accelerated computing specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/ac.html), [network cards](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-eni.html)). The P6e-GB200 layout is the one the EC2 User Guide gives for that type, card 0 for ENA and one EFA-only interface on cards 1, 5, 9 and 13 ([multiple network cards](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/efa-acc-inst-types.html)). As of 2026-12-13 that page gives no layout for `p7n-verarubin.88xlarge`; the template puts one interface on each of its 10 network cards. A launch template with device index 0 on several network cards is what the EKS guide's example for P6-B200 uses on cards 1 to 7 ([Manage EFA devices on Amazon EKS](https://docs.aws.amazon.com/eks/latest/userguide/device-management-efa.html)).
+
+The template resolves the AMI from `/aws/service/eks/optimized-ami/<KubernetesVersion>/<segment>/recommended/image_id` unless `NodeAmiId` is set. The access entry type follows the name a node registers under: Amazon Linux 2027 uses the instance ID by default, and an `EC2` entry gives the role the user name `system:node:{{SessionName}}`; Amazon Linux 2023 uses the private DNS name, and an `EC2_LINUX` entry gives `system:node:{{EC2PrivateDNSName}}` ([access entry types](https://docs.aws.amazon.com/eks/latest/userguide/creating-access-entries.html)). The EKS optimized Amazon Linux 2027 AMI is a public preview, published for Kubernetes 1.37 in `us-east-1` and `us-west-2`, and the notice calls it the preview AMI for Vera Rubin support ([EKS-optimized AL2027 Public Preview](https://github.com/awslabs/amazon-eks-ami/issues/2849)). Of Amazon Linux 2027, AWS says: "AL2027 is currently available for preview. It is intended for evaluation and testing only and is not recommended for production workloads" ([Amazon Linux 2027 known issues](https://docs.aws.amazon.com/linux/al2027/ug/known-issues.html)).
+
+`Launched` records where and when a type passed the hardware procedure in [`tests/ultraserver-test.md`](./tests/ultraserver-test.md) from this template; an empty cell means no passing run is recorded for the type, and its row rests on the public pages linked here and on the template.
+
+### Deploy
+
+Deploy three stacks in this order: `cfn/eks-cluster-prerequisites.yaml`, `cfn/eks-cluster.yaml` with `KubernetesVersion=1.37`, then `cfn/eks-add-ultraserver-nodegroup.yaml`. The version is 1.37 because the third stack selects the node AMI by the cluster's version, and the Amazon Linux 2027 AMI is published for 1.37. EKS supports P6e-GB200 UltraServers from Kubernetes 1.33 ([EKS guide](https://docs.aws.amazon.com/eks/latest/userguide/ml-eks-nvidia-ultraserver.html)), so 1.37 serves both families.
+
+Build the cluster in two Availability Zones of the Region that offer the system instance type, `AZ1` and `AZ2` below. They need not include the zone of the capacity: `eks-cluster.yaml` gives the prerequisites stack's private subnet to the cluster and puts the system node group in it, and UltraServer capacity can be in a zone that takes neither. As of 2026-12-13 the EC2 User Guide lists P6e-GB200 UltraServer Capacity Blocks in the Dallas Local Zone `us-east-1-dfw-2a` only ([Capacity Blocks for ML](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-capacity-blocks.html)), and Amazon EKS does not accept a Local Zone subnet when a cluster is created, while nodes can run in a Local Zone ([Amazon EKS and Local Zones](https://docs.aws.amazon.com/eks/latest/userguide/local-zones.html)). The UltraServer stack therefore creates its own subnet in `UltraServerSubnetAZ` and associates it with `PrivateRouteTableId`. To use a Capacity Block in a Local Zone, opt in to the Local Zone first ([Capacity Blocks for ML](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-capacity-blocks.html)). With `CLUSTER` set to the cluster name, `BLOCK` to the reservation ID of the Capacity Block and `TYPE` to the instance type the block reserves, for example `p7n-verarubin.88xlarge`:
+
+```bash
+BLOCK_AZ=$(aws ec2 describe-capacity-reservations --region "$AWS_REGION" --capacity-reservation-ids "$BLOCK" \
+  --query 'CapacityReservations[0].AvailabilityZone' --output text)
+out() { aws cloudformation describe-stacks --region "$AWS_REGION" --stack-name "$1" \
+  --query "Stacks[0].Outputs[?OutputKey=='$2'].OutputValue" --output text; }
+
+aws cloudformation create-stack \
+  --stack-name $CLUSTER-prereq \
+  --region "$AWS_REGION" \
+  --template-body file://cfn/eks-cluster-prerequisites.yaml \
+  --parameters \
+    ParameterKey=PrimarySubnetAZ,ParameterValue=$AZ1 \
+    ParameterKey=SecondarySubnetAZ,ParameterValue=$AZ2
+aws cloudformation wait stack-create-complete --stack-name $CLUSTER-prereq --region "$AWS_REGION"
+
+aws cloudformation create-stack \
+  --stack-name $CLUSTER \
+  --region "$AWS_REGION" \
+  --template-body file://cfn/eks-cluster.yaml \
+  --capabilities CAPABILITY_IAM \
+  --parameters \
+    ParameterKey=ClusterName,ParameterValue=$CLUSTER \
+    ParameterKey=KubernetesVersion,ParameterValue=1.37 \
+    ParameterKey=PrivateSubnetId,ParameterValue=$(out $CLUSTER-prereq PrivateSubnetId) \
+    ParameterKey=ControlPlaneSubnetId,ParameterValue=$(out $CLUSTER-prereq ControlPlaneSubnetId) \
+    ParameterKey=NodeSecurityGroupId,ParameterValue=$(out $CLUSTER-prereq NodeSecurityGroupId)
+aws cloudformation wait stack-create-complete --stack-name $CLUSTER --region "$AWS_REGION"
+
+aws cloudformation create-stack \
+  --stack-name $CLUSTER-ultraserver \
+  --region "$AWS_REGION" \
+  --template-body file://cfn/eks-add-ultraserver-nodegroup.yaml \
+  --capabilities CAPABILITY_IAM \
+  --parameters \
+    ParameterKey=ClusterName,ParameterValue=$CLUSTER \
+    ParameterKey=KubernetesVersion,ParameterValue=1.37 \
+    ParameterKey=ClusterEndpoint,ParameterValue=$(out $CLUSTER ClusterEndpoint) \
+    ParameterKey=ClusterCertificateAuthority,ParameterValue=$(out $CLUSTER ClusterCertificateAuthority) \
+    ParameterKey=ClusterServiceCidr,ParameterValue=$(out $CLUSTER ClusterServiceCidr) \
+    ParameterKey=ClusterSecurityGroupId,ParameterValue=$(out $CLUSTER ClusterSecurityGroupId) \
+    ParameterKey=VpcId,ParameterValue=$(out $CLUSTER-prereq VpcId) \
+    ParameterKey=PrivateRouteTableId,ParameterValue=$(out $CLUSTER-prereq PrivateRouteTableId) \
+    ParameterKey=NodeSecurityGroupId,ParameterValue=$(out $CLUSTER-prereq NodeSecurityGroupId) \
+    ParameterKey=UltraServerSubnetAZ,ParameterValue=$BLOCK_AZ \
+    ParameterKey=UltraServerInstanceType,ParameterValue=$TYPE \
+    ParameterKey=UltraServerNodeCount,ParameterValue=0 \
+    ParameterKey=CapacityReservationId,ParameterValue=$BLOCK \
+    ParameterKey=CapacityReservationType,ParameterValue=capacity-block
+aws cloudformation wait stack-create-complete --stack-name $CLUSTER-ultraserver --region "$AWS_REGION"
+```
+
+The new template takes the cluster's endpoint, certificate authority and service CIDR as parameters because a self-managed node gets no bootstrap data from EKS, so its `NodeConfig` names the cluster in full. `ClusterServiceCidr` is an IPv4 CIDR: the template is written for clusters with an IPv4 service CIDR, which is what `eks-cluster.yaml` creates. `ClusterSecurityGroupId` is the group EKS creates for the cluster and puts on the control plane's network interfaces and, unless a launch template brings security groups of its own, on the nodes of managed node groups, such as the system node group of `eks-cluster.yaml`; its default rules allow all traffic between the cluster and the nodes that carry it ([Amazon EKS security group requirements](https://docs.aws.amazon.com/eks/latest/userguide/sec-group-reqs.html), [launch templates for managed node groups](https://docs.aws.amazon.com/eks/latest/userguide/launch-templates.html)). The template attaches it to every network interface of a node, next to `NodeSecurityGroupId`. `UltraServerSubnetCidr` defaults to `10.0.48.0/20`, the fourth /20 block of the prerequisites stack's default `VpcCidr`, whose first three blocks that stack uses; with another `VpcCidr`, or for a second UltraServer stack in the same VPC, pass a free block. The cluster's authentication mode has to be `API` or `API_AND_CONFIG_MAP`, because the node role gets its access through an access entry; `eks-cluster.yaml` creates the cluster with `API`. [`docs/PARAMETERS.md`](./docs/PARAMETERS.md#eks-add-ultraserver-nodegroupyaml) lists every parameter of the template.
+
+The Amazon VPC CNI (`aws-node`) reads the network interface limits of each instance type from a table built into it. At v1.23.3 (the default `vpc-cni` add-on version that `aws eks describe-addon-versions` returned for Kubernetes 1.37 on 2026-12-13 was `v1.23.3-eksbuild.2`), that table has no entry for `p7n-verarubin.88xlarge` or `p6e-gb200.36xlarge` ([vpc_ip_resource_limit.go](https://github.com/aws/amazon-vpc-cni-k8s/blob/v1.23.3/pkg/vpc/vpc_ip_resource_limit.go)). For a type that is missing, `aws-node` calls `ec2:DescribeInstanceTypes` when it starts and fails if the call does not return the type ([`FetchInstanceTypeLimits`](https://github.com/aws/amazon-vpc-cni-k8s/blob/v1.23.3/pkg/awsutils/awsutils.go#L2095-L2135)). `aws-node` makes the call with the node role unless the cluster gives the add-on an IAM role of its own, which `eks-cluster.yaml` does not ([Configure Amazon VPC CNI plugin to use IRSA](https://docs.aws.amazon.com/eks/latest/userguide/cni-iam-role.html)), and the template attaches `AmazonEKS_CNI_Policy`, which allows the call, to the node role ([AmazonEKS_CNI_Policy](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonEKS_CNI_Policy.html)). What remains is that your account can describe the instance type. Check it before you deploy; an `InvalidInstanceType` error means it cannot:
+
+```bash
+aws ec2 describe-instance-types --region "$AWS_REGION" --instance-types $TYPE \
+  --query 'InstanceTypes[0].NetworkInfo.MaximumNetworkCards'
+```
+
+A Capacity Block is zonal ([EKS node groups for Capacity Blocks](https://docs.aws.amazon.com/eks/latest/userguide/capacity-blocks.html)), which is why the stack creates the node subnet in `UltraServerSubnetAZ`. Create the stack with `UltraServerNodeCount=0` before the block starts: at 0 the stack creates everything except the Auto Scaling group. The EKS page gives the same rule for node groups: one created before its block is active starts with a desired capacity of 0. Once the block is active, update the stack with `COUNT` set to the number of instances the block reserves; the group's minimum, desired and maximum size are all `UltraServerNodeCount`:
+
+```bash
+aws cloudformation update-stack --stack-name $CLUSTER-ultraserver --region "$AWS_REGION" \
+  --use-previous-template --capabilities CAPABILITY_IAM \
+  --parameters ParameterKey=UltraServerNodeCount,ParameterValue=$COUNT \
+    $(for k in ClusterName KubernetesVersion ClusterEndpoint ClusterCertificateAuthority ClusterServiceCidr \
+        ClusterSecurityGroupId VpcId PrivateRouteTableId NodeSecurityGroupId NodeGroupName UltraServerInstanceType \
+        UltraServerSubnetAZ UltraServerSubnetCidr CapacityReservationId CapacityReservationType NodeAmiId; do
+        echo ParameterKey=$k,UsePreviousValue=true; done)
+```
+
+Run the same update with `COUNT=0` before the block ends; at 0 the stack removes the Auto Scaling group and its instances. Nothing else scales this group down: EKS schedules the scale-down of a managed node group on a Capacity Block ([EKS node groups for Capacity Blocks](https://docs.aws.amazon.com/eks/latest/userguide/capacity-blocks.html)), and this stack creates no scheduled action. The instances of an UltraServer Capacity Block that are still running begin terminating 60 minutes before the block's end time ([how Capacity Blocks work](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-how.html)), so finish the scale-down before that.
+
+With the outputs `NodeLaunchTemplateId` and `NodeLaunchTemplateVersion` you can also launch an instance without the Auto Scaling group:
+
+```bash
+aws ec2 run-instances --region "$AWS_REGION" --launch-template \
+  LaunchTemplateId=$(out $CLUSTER-ultraserver NodeLaunchTemplateId),Version=$(out $CLUSTER-ultraserver NodeLaunchTemplateVersion)
+```
+
+Every interface in the launch template carries the subnet, so the launch template alone is a complete launch. An Auto Scaling group does not use a launch template's subnet, because the group's own subnet settings take precedence ([launch templates for Auto Scaling groups](https://docs.aws.amazon.com/autoscaling/ec2/userguide/create-launch-template.html)); here the group's subnet is the same one. An instance launched with `run-instances` is not a resource of the stack and not a member of the Auto Scaling group, and it uses one instance of the reservation: terminate it and wait until the reservation's `AvailableInstanceCount` (`aws ec2 describe-capacity-reservations`) counts it again before you raise `UltraServerNodeCount` to the full count of the reservation, and terminate it before you delete the stack. A change to the launch template applies to instances launched after it, and running instances keep the version they started from.
+
+### Software on the cluster
+
+The stack installs no Kubernetes software. With a kubeconfig entry for the cluster (`aws eks update-kubeconfig --name $CLUSTER --region "$AWS_REGION"`) and Helm 3.10 or later, which `--set-json` needs, install the GPU Operator, the NVIDIA DRA driver and the EFA device plugin at pinned versions. `helm list -A` shows the releases the cluster already has. Do not install a second copy of one that is there: it runs with the values it was installed with, so compare them with the flags below (`helm get values <release> --namespace <namespace>`) before you rely on it:
+
+```bash
+helm install gpu-operator gpu-operator --repo https://helm.ngc.nvidia.com/nvidia --version v26.7.3 --namespace gpu-operator --create-namespace \
+  --set driver.enabled=false --set toolkit.enabled=false --set migManager.enabled=false
+helm install dra-driver-nvidia-gpu oci://registry.k8s.io/dra-driver-nvidia/charts/dra-driver-nvidia-gpu --version 0.5.1 \
+  --namespace nvidia-dra-driver-gpu --create-namespace \
+  --set resources.gpus.enabled=false --set resources.computeDomains.enabled=true
+helm install aws-efa-k8s-device-plugin aws-efa-k8s-device-plugin --repo https://aws.github.io/eks-charts --version v0.5.35 --namespace kube-system \
+  --set-json 'supportedInstanceLabels.values=["p7n-verarubin.88xlarge"]'
+```
+
+With its chart defaults, the GPU Operator runs the NVIDIA Kubernetes device plugin, which advertises `nvidia.com/gpu`, Node Feature Discovery, and GPU Feature Discovery, which sets `nvidia.com/gpu.clique`. `driver.enabled=false` and `toolkit.enabled=false` leave the GPU driver and the container toolkit to the AMI, as the EKS guide does for P6e-GB200, whose Amazon Linux 2023 accelerated AMI carries both. For P7n-VeraRubin these two values assume that the Amazon Linux 2027 `nvidia-64k` AMI carries both as well; as of 2026-12-13 the preview notice does not list the AMI's NVIDIA components. The test procedure reads both: in step 4 the device plugin advertises the GPUs it finds through the node's driver, and in step 6 a pod runs `nvidia-smi`, which its image does not contain and which is there only when the container runtime puts the driver's utilities into the container. `migManager.enabled=false` follows the same guide. Each of the three defaults to true in the chart.
+
+The NVIDIA DRA driver provides the `ComputeDomain` resource and runs the IMEX daemons. The chart enables both `resources.gpus` and `resources.computeDomains` by default; `resources.gpus.enabled=false` leaves whole-GPU allocation to the device plugin, which is how NVIDIA's own Vera Rubin validation runs ([NVIDIA Vera Rubin Kubernetes blog](https://developer.nvidia.com/blog/making-kubernetes-ai-ready-for-nvidia-vera-rubin-on-day-one)).
+
+The EFA device plugin advertises `vpc.amazonaws.com/efa`. Its DaemonSet requires a node's `node.kubernetes.io/instance-type` to be in `supportedInstanceLabels.values`, and at chart v0.5.35 the default list contains `p6e-gb200.36xlarge` but not `p7n-verarubin.88xlarge` ([chart values](https://github.com/aws/eks-charts/blob/master/stable/aws-efa-k8s-device-plugin/values.yaml)). `--set-json` replaces the whole list, so name every EFA instance type of the cluster in it, for example `'supportedInstanceLabels.values=["p7n-verarubin.88xlarge","p6e-gb200.36xlarge"]'`; on a cluster whose EFA nodes are all P6e-GB200, leave the flag out. Setting one entry with `--set 'supportedInstanceLabels.values[N]=...'` does not append to the list: Helm then renders every other entry as `null`.
+
+For P6e-GB200, the EKS User Guide page [Use P6e-GB200 UltraServers with Amazon EKS](https://docs.aws.amazon.com/eks/latest/userguide/ml-eks-nvidia-ultraserver.html) gives the versions AWS documents for that family: GPU Operator 25.3.4 or later, NVIDIA DRA driver 25.8.0 or later and EFA device plugin 0.5.14 or later. Its DRA driver chart, `nvidia/nvidia-dra-driver-gpu`, is the name from before the project moved from `NVIDIA/k8s-dra-driver-gpu` to `kubernetes-sigs/dra-driver-nvidia-gpu` and renamed the chart `dra-driver-nvidia-gpu` ([upgrade guide](https://dra-driver-nvidia-gpu.sigs.k8s.io/docs/upgrade)). The same page offers the EFA DRA driver as the alternative to the EFA device plugin; run only one of the two on a node, because the page states that they cannot coexist on the same node.
+
+The nodes carry no taint and no label of their own, so no pod needs a toleration to run on them. Select them with `node.kubernetes.io/instance-type`. The system nodes of `eks-cluster.yaml` are x86_64 (`SystemAmiType` defaults to `AL2023_x86_64_STANDARD`), so a pod whose image is built for arm64 only, such as an MPIJob launcher that uses the workers' image, needs that selector or `kubernetes.io/arch: arm64`.
+
+### Container images
+
+The template assumes no libfabric and no NCCL plugin on the host, so a job that runs NCCL over EFA brings both in its image, built for arm64. For Vera Rubin, the Amazon Linux 2027 preview notice names libfabric `2.7.0amzn4.0` and the AWS OFI NCCL plugin `1.23.0` as the versions container images need to get the expected NCCL throughput over EFA ([Amazon Linux 2027 preview notice](https://github.com/awslabs/amazon-eks-ami/issues/2849)). NCCL uses multi-node NVLink only when an IMEX domain is configured and operational for all the nodes of the NVLink domain ([NCCL environment variables](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/env.html)), which is what a ComputeDomain sets up for the pods that claim its channel.
+
+[`tests/ultraserver-test.md`](./tests/ultraserver-test.md) is the hardware procedure for this template, from the deploy of the stack through a ComputeDomain on two nodes to the teardown.
+
+### A cluster with `eks-add-gpu-nodegroup.yaml` stacks
+
+This section and `tests/ultraserver-test.md` describe a cluster without `eks-add-gpu-nodegroup.yaml` stacks, and combining the two on one cluster is not covered here, for two reasons. That stack recognises device plugins only by its own release names, so it installs its `nvdp` NVIDIA device plugin release beside the GPU Operator's device plugin (section 10), and nothing in that install keeps `nvdp` off the UltraServer nodes, while the GPU Operator's DaemonSets tolerate the `nvidia.com/gpu` taint of the generic GPU nodes by default (`daemonsets.tolerations` in the chart's values); a node with NVIDIA GPUs can then run two NVIDIA device plugins. Both sides also install the EFA device plugin under the release name `aws-efa-k8s-device-plugin` in `kube-system`, with different values: the instance type list here, a toleration for the `nvidia.com/gpu` taint there. That stack leaves a release whose chart version matches its `EfaDevicePluginChartVersion` as it finds it and fails on any other version.
+
+### Deleting
+
+Delete the UltraServer stack first, then the cluster stack, then the prerequisites stack:
+
+```bash
+aws cloudformation delete-stack --stack-name $CLUSTER-ultraserver --region "$AWS_REGION"
+aws cloudformation wait stack-delete-complete --stack-name $CLUSTER-ultraserver --region "$AWS_REGION"
+aws cloudformation delete-stack --stack-name $CLUSTER --region "$AWS_REGION"
+aws cloudformation wait stack-delete-complete --stack-name $CLUSTER --region "$AWS_REGION"
+aws cloudformation delete-stack --stack-name $CLUSTER-prereq --region "$AWS_REGION"
+```
+
+Deleting the UltraServer stack removes the Auto Scaling group with its instances, the launch template, the access entry, the instance profile, the role and the subnet. The Auto Scaling group belongs to that stack, not to the cluster, so deleting the cluster first leaves the instances running, with their network interfaces in the UltraServer subnet and the security group of the prerequisites stack. Terminate instances you launched with `aws ec2 run-instances` before deleting the stack: they are not stack resources, their network interfaces keep the stack from deleting its subnet, and they run with the instance profile the stack deletes. The Helm releases and any `ComputeDomain` objects are not part of the stack and stay on the cluster.

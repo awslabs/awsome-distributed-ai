@@ -30,7 +30,12 @@ CLUSTER_T="cfn/eks-cluster.yaml"
 GPU_T="cfn/eks-add-gpu-nodegroup.yaml"
 ROOT_T="cfn/eks-gpu-cluster-deploy-all.yaml"
 AMI_T="cfn/eks-gpu-node-ami.yaml"
-ALL_T=("$PREREQ_T" "$CLUSTER_T" "$GPU_T" "$ROOT_T" "$AMI_T")
+ULTRA_T="cfn/eks-add-ultraserver-nodegroup.yaml"
+ALL_T=("$PREREQ_T" "$CLUSTER_T" "$GPU_T" "$ROOT_T" "$AMI_T" "$ULTRA_T")
+# Templates deployed on their own against an existing cluster. The root does not fetch them
+# (check 6) and their KubernetesVersion has no default (check 7); the other checks that read
+# ALL_T cover them as they cover the rest.
+STANDALONE_T=("$ULTRA_T")
 PUBLISH_MANIFEST="../../.github/template-publish-manifest.yml"
 RENDER="tests/render-nic-block.py"
 PARAMS_DOC="docs/PARAMETERS.md"
@@ -802,6 +807,7 @@ elif [ -z "$PY_YAML" ]; then
   skip 6 "needs PyYAML"
 else
   cat > "$TMP/publish.py" <<'PYEOF'
+import os
 import posixpath
 import re
 import sys
@@ -825,6 +831,8 @@ Loader.add_multi_constructor("!", _keep)
 
 manifest_path, arch_dir, root_template = sys.argv[1], sys.argv[2], sys.argv[3]
 templates = sys.argv[4:]
+# Deployed on their own: published like the others, but the root is not expected to fetch them.
+standalone = {posixpath.basename(t) for t in os.environ.get("STANDALONE_TEMPLATES", "").split()}
 
 with open(manifest_path, encoding="utf-8") as handle:
     manifest = yaml.safe_load(handle) or {}
@@ -867,11 +875,12 @@ root_prefix = params.get("S3KeyPrefix", {}).get("Default", "")
 # The names the root actually asks S3 for, rather than an assumption about them. A child renamed in
 # one place and not the other publishes fine and fails at deploy with a 404 on a nested stack.
 asked = set(re.findall(r"\$\{S3BucketName\}\.s3\.amazonaws\.com/\$\{S3KeyPrefix\}([A-Za-z0-9._-]+)", root_text))
-children = {posixpath.basename(t) for t in templates} - {posixpath.basename(root_template)}
+published_names = {posixpath.basename(t) for t in templates} - {posixpath.basename(root_template)}
+children = published_names - standalone
 if not asked:
     problems.append("%s: no nested-stack TemplateURL found, so the names it fetches cannot be checked"
                     % root_template)
-for name in sorted(asked - children):
+for name in sorted(asked - published_names):
     problems.append("%s fetches '%s', which is not one of the published templates" % (root_template, name))
 for name in sorted(children - asked):
     problems.append("%s is published but the root never fetches it; deploy it on its own or drop it"
@@ -887,10 +896,11 @@ if len(prefixes) == 1:
 for problem in problems:
     print("PROBLEM %s" % problem)
 if not problems:
-    print("OK %d template(s) published under %s%s/, which is what the root defaults to"
-          % (len(keys), prefix, prefixes[0] if prefixes else ""))
+    print("OK %d template(s) published under %s%s/, which is what the root defaults to%s"
+          % (len(keys), prefix, prefixes[0] if prefixes else "",
+             "; root fetch not required for %s" % ", ".join(sorted(standalone)) if standalone else ""))
 PYEOF
-  if ! "$PY_YAML" "$TMP/publish.py" "$PUBLISH_MANIFEST" architectures/amazon-eks "$ROOT_T" "${ALL_T[@]}" \
+  if ! STANDALONE_TEMPLATES="${STANDALONE_T[*]}" "$PY_YAML" "$TMP/publish.py" "$PUBLISH_MANIFEST" architectures/amazon-eks "$ROOT_T" "${ALL_T[@]}" \
       > "$TMP/publish.out" 2>"$TMP/publish.err"; then
     fail 6 "could not read $PUBLISH_MANIFEST: $(head -3 "$TMP/publish.err" | tr '\n' ' ')"
   elif grep -q '^PROBLEM ' "$TMP/publish.out"; then
@@ -906,16 +916,19 @@ fi
 # check 7 — the templates agree on KubernetesVersion's default and validation, and the
 # GPU node group's default kubectl is within one minor of it. A caller who sets
 # one and not the others gets a node that cannot join, and neither template can
-# see the other's value.
+# see the other's value. A template in STANDALONE_T has no default to compare,
+# because its caller passes the cluster's version; its validation is still compared.
 # --------------------------------------------------------------------------
 if [ -z "$PY_YAML" ]; then
   skip 7 "needs PyYAML"
 else
   cat > "$TMP/kver.py" <<'PYEOF'
+import os
 import re
 import sys
 
 paths = sys.argv[1:]
+standalone = set(os.environ.get("STANDALONE_TEMPLATES", "").split())
 problems = []
 
 
@@ -935,6 +948,8 @@ for path in paths:
     if value is None:
         continue
     if not value:
+        if path in standalone:
+            continue
         problems.append("%s: KubernetesVersion has no Default, so the templates cannot be checked "
                         "against each other" % path)
     else:
@@ -981,10 +996,12 @@ if gpu and gpu[0] in defaults:
 for problem in problems:
     print("PROBLEM %s" % problem)
 if not problems:
-    print("OK KubernetesVersion defaults to %s and is validated the same way in all %d templates, "
-          "and KubectlVersion is within one minor of it" % (next(iter(set(defaults.values()))), len(defaults)))
+    validated = len([p for p in paths if rule(p, "KubernetesVersion") is not None])
+    print("OK KubernetesVersion defaults to %s in %d templates and is validated the same way in all %d "
+          "that declare it, and KubectlVersion is within one minor of it"
+          % (next(iter(set(defaults.values()))), len(defaults), validated))
 PYEOF
-  if ! "$PY_YAML" "$TMP/kver.py" "${ALL_T[@]}" > "$TMP/kver.out" 2>"$TMP/kver.err"; then
+  if ! STANDALONE_TEMPLATES="${STANDALONE_T[*]}" "$PY_YAML" "$TMP/kver.py" "${ALL_T[@]}" > "$TMP/kver.out" 2>"$TMP/kver.err"; then
     fail 7 "could not read the templates: $(head -3 "$TMP/kver.err" | tr '\n' ' ')"
   elif grep -q '^PROBLEM ' "$TMP/kver.out"; then
     while IFS= read -r line; do
