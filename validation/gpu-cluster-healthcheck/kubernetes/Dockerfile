@@ -4,8 +4,11 @@
 #
 # Base image bundles dcgmi + nv-hostengine. nvidia-smi is NOT included;
 # it is injected at runtime by the NVIDIA device plugin / GPU Operator.
+# For Rubin GPUs (P7-VeraRubin) build on DCGM 4.8.0 or later:
+#   --build-arg DCGM_IMAGE_TAG=4.8.0-ubuntu24.04
 
-FROM nvcr.io/nvidia/cloud-native/dcgm:3.3.7-1-ubuntu22.04
+ARG DCGM_IMAGE_TAG=3.3.7-1-ubuntu22.04
+FROM nvcr.io/nvidia/cloud-native/dcgm:${DCGM_IMAGE_TAG}
 
 # Avoid interactive prompts during package installation
 ENV DEBIAN_FRONTEND=noninteractive
@@ -24,8 +27,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         lsb-release \
     && rm -rf /var/lib/apt/lists/*
 
-# Install kubectl
-RUN curl -fsSL "https://dl.k8s.io/release/$(curl -fsSL https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl" \
+# Install kubectl for the image's CPU architecture
+RUN curl -fsSL "https://dl.k8s.io/release/$(curl -fsSL https://dl.k8s.io/release/stable.txt)/bin/linux/$(dpkg --print-architecture)/kubectl" \
         -o /usr/local/bin/kubectl \
     && chmod +x /usr/local/bin/kubectl
 
@@ -41,6 +44,9 @@ RUN apt-get update \
     && cd / \
     && rm -rf /tmp/aws-efa-installer /tmp/efa-installer.tar.gz \
     && rm -rf /var/lib/apt/lists/*
+
+# The EFA installer adds its bin directory to PATH for login shells only
+ENV PATH=/opt/amazon/efa/bin:${PATH}
 
 # Copy health check suite
 COPY . /opt/gpu-healthcheck

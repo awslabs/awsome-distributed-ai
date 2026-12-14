@@ -98,15 +98,19 @@ class CheckScripts(unittest.TestCase):
     managed dcgm-exporter.
     """
 
-    def run_check(self, script, dcgmi_exit, exporter_pids=''):
+    def run_check(self, script, dcgmi_exit, exporter_pids='', mention_pids=''):
         payload = json.dumps(data())
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             commands = {
                 'dcgmi': f"printf '%s\\n' '{payload}'; exit {dcgmi_exit}",
+                # exporter_pids: processes named dcgm-exporter. mention_pids:
+                # processes whose command line only contains that text, which
+                # a full command line match (pgrep -f) would also return.
                 'pgrep': f'''case "$*" in
 *nv-hostengine*) echo 4242;;
-*dcgm-exporter*) [ -n "{exporter_pids}" ] && echo "{exporter_pids}" || exit 1;;
+"-x dcgm-exporter") [ -n "{exporter_pids}" ] && echo "{exporter_pids}" || exit 1;;
+*dcgm-exporter*) [ -n "{exporter_pids}{mention_pids}" ] && echo "{exporter_pids}{mention_pids}" || exit 1;;
 *) exit 1;;
 esac''',
                 'nvidia-smi': '''case "$*" in
@@ -157,6 +161,12 @@ esac''',
         self.assertEqual((code, record['status'], record['severity']), (1, 'FAIL', 'RESET'))
         self.assertIn('7777', record['details'])
         self.assertNotIn('dcgm-l4-raw.json', files)
+
+    def test_l4_ignores_a_command_line_that_only_mentions_the_exporter(self):
+        # The quarantine Job's own shell has "dcgm-exporter" in its arguments.
+        code, record, files = self.run_check('4-dcgm-diag-l4.sh', 0, mention_pids='1')
+        self.assertEqual((code, record['status']), (0, 'PASS'), record)
+        self.assertIn('dcgm-l4-raw.json', files)
 
 
 if __name__ == '__main__':

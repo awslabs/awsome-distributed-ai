@@ -144,8 +144,12 @@ The file `instance-profiles.conf` defines expected hardware counts per instance 
 | p5e.48xlarge | 8 | 32 | Yes | efa |
 | p5en.48xlarge | 8 | 16 | Yes | efa |
 | p6-b200.48xlarge | 8 | 8 | Yes | efa |
+| p7-verarubin.88xlarge | 4 | 2 | Yes | efa |
+| p7n-verarubin.88xlarge | 4 | 10 | Yes | efa |
 | g7.24xlarge | 4 | 1 | No | efa |
 | g7.48xlarge | 8 | 2 | No | efa |
+
+`p7-verarubin.88xlarge` and `p7n-verarubin.88xlarge` are the arm64 instances of P7-VeraRubin UltraServers (NVIDIA Vera Rubin NVL72). Their EFA counts are the numbers of network cards, one EFA per card. For a launch that attaches fewer EFA interfaces, set `HEALTHCHECK_EXPECTED_EFA_COUNT` to that number as described in [Assigned EFA interfaces](#assigned-efa-interfaces). Use DCGM 4.8.0 or later for Checks 1 and 4 on these types: it is the first release whose [release notes](https://docs.nvidia.com/datacenter/dcgm/latest/release-notes/changelog.html) list diagnostic profiles for Rubin GPUs. The NVLink domain of an UltraServer spans its 18 instances, so Check 3 does not look for a Fabric Manager service or process on the instance. It instead requires every GPU to report fabric state `Completed` and status `Success`, the registration result that NVIDIA's [Multi-Node NVLink user guide](https://docs.nvidia.com/multi-node-nvlink-systems/mnnvl-user-guide/verifying.html) gives as the expected one.
 
 To add a new instance type, append a line to `instance-profiles.conf`:
 
@@ -251,7 +255,9 @@ Validates GPU interconnect topology:
 - Captures `nvidia-smi topo -m` matrix and checks for disconnected links
 - Validates NVLink presence and status per GPU pair
 - Checks `nvidia-fabricmanager` service status (RESET severity if not running)
+  - On P7-VeraRubin instances, checks GPU fabric registration instead (`nvidia-smi --query-gpu=index,fabric.state,fabric.status`; RESET severity unless every GPU of the profile reports `Completed` and `Success`) and saves the query output to `fabric-state.txt`
 - Queries NVLink error counters (`nvidia-smi nvlink -e`) and warns on non-zero replay, recovery, or CRC errors
+  - On P7-VeraRubin instances, reads eleven NVLink5 counters instead, such as `Rx Errors`, `Symbol Errors` and `Link recovery failed events`, and warns on a non-zero total since the driver was loaded. It reports no errors only if every link of every GPU in the output has all eleven counters, and otherwise warns and names each GPU that has no link lines or lacks counters
 - Verifies PCIe switch groupings
 - On B200 instances: additional `nvidia-smi topo -p2p rwn` check
 
@@ -551,7 +557,7 @@ journalctl -k | grep -i "NVRM.*Xid"
 
 ### NVLink error counters show non-zero values
 
-Non-zero replay, recovery, or CRC errors indicate NVLink degradation. Check individual link status:
+Non-zero replay, recovery, or CRC errors indicate NVLink degradation. On P7-VeraRubin instances, the warning names each of the eleven NVLink5 counters whose total is not zero, and each GPU whose counters could not all be read. Check individual link status:
 
 ```bash
 nvidia-smi nvlink -e        # Error counters
