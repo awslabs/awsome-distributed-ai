@@ -1151,14 +1151,17 @@ esac''',
         # non-zero on healthy links and must not be reported.
         rc, report = self.run_rubin(self.rubin_nvlink_errors())
         self.assertEqual((rc, report['status']), (0, 'PASS'), self.last_output)
-        self.assertIn('No NVLink errors detected: 11 counters on 2 link(s)', self.last_output)
+        self.assertIn('No NVLink errors detected: 11 counters on 2 link(s) of 1 GPU(s)',
+                      self.last_output)
         self.assertNotIn('syntax error', self.last_output)
         self.assertNotIn('NVLink errors detected across', self.last_output)
 
     def test_verarubin_warns_on_each_nvlink5_error_counter(self):
         for name in self.RUBIN_COUNTERS:
             with self.subTest(counter=name):
-                self.run_rubin(self.rubin_nvlink_errors(**{name.replace(' ', '_'): 3}))
+                rc, report = self.run_rubin(self.rubin_nvlink_errors(**{name.replace(' ', '_'): 3}))
+                self.assertEqual((rc, report['status'], report['severity']), (0, 'WARN', 'MONITOR'),
+                                 self.last_output)
                 self.assertIn(f'NVLink errors detected across 2 link(s): 3 {name}',
                               self.last_output)
 
@@ -1168,17 +1171,52 @@ esac''',
 
     def test_verarubin_does_not_report_no_errors_when_counters_are_missing(self):
         cases = {
-            'one counter missing': (self.rubin_nvlink_errors(drop=('Rx Errors',)), 10),
+            'one counter missing': (self.rubin_nvlink_errors(drop=('Rx Errors',)),
+                                    'GPU 0 lacks 2 of 22 counter values (first: Link 0 Rx Errors)'),
             'legacy field names': ('GPU 0: X\n\t Link 0: Replay Errors: 0\n'
-                                   '\t Link 0: Recovery Errors: 0\n\t Link 0: CRC Errors: 0\n', 0),
-            'no output': ('', 0),
+                                   '\t Link 0: Recovery Errors: 0\n\t Link 0: CRC Errors: 0\n',
+                                   'GPU 0 lacks 11 of 11 counter values '
+                                   '(first: Link 0 Malformed packet Errors)'),
+            'no output': ('', 'no GPU line in the nvidia-smi nvlink -e output'),
         }
-        for name, (text, found) in cases.items():
+        for name, (text, missing) in cases.items():
             with self.subTest(case=name):
-                self.run_rubin(text)
-                self.assertIn(f'NVLink error counters not evaluated: {found} of 11', self.last_output)
+                rc, report = self.run_rubin(text)
+                self.assertEqual((rc, report['status'], report['severity']), (0, 'WARN', 'MONITOR'),
+                                 self.last_output)
+                self.assertIn(f'NVLink error counters not fully evaluated: {missing}', self.last_output)
                 self.assertNotIn('No NVLink errors detected', self.last_output)
                 self.assertNotIn('syntax error', self.last_output)
+
+    def test_verarubin_warns_when_one_link_lacks_a_counter(self):
+        rc, report = self.run_rubin(
+            self.rubin_nvlink_errors().replace('\t Link 1: Rx Errors: 0\n', ''))
+        self.assertEqual((rc, report['status'], report['severity']), (0, 'WARN', 'MONITOR'),
+                         self.last_output)
+        self.assertIn('NVLink error counters not fully evaluated: '
+                      'GPU 0 lacks 1 of 22 counter values (first: Link 1 Rx Errors)', self.last_output)
+        self.assertNotIn('No NVLink errors detected', self.last_output)
+
+    def test_verarubin_warns_when_a_gpu_has_no_link_lines(self):
+        # Layout of a GPU that needs a reset: its header line and no link lines.
+        text = self.rubin_nvlink_errors() + (
+            'GPU 1: NVIDIA VR NVL72 (UUID: GPU-00000000-0000-0000-0000-000000000001)\n'
+            'Unable to get MIG Mode\n')
+        rc, report = self.run_rubin(text)
+        self.assertEqual((rc, report['status'], report['severity']), (0, 'WARN', 'MONITOR'),
+                         self.last_output)
+        self.assertIn('NVLink error counters not fully evaluated: GPU 1 has no link lines',
+                      self.last_output)
+        self.assertNotIn('No NVLink errors detected', self.last_output)
+
+    def test_verarubin_names_a_nonzero_counter_when_another_is_missing(self):
+        rc, report = self.run_rubin(self.rubin_nvlink_errors(drop=('Symbol Errors',), Rx_Errors=3))
+        self.assertEqual((rc, report['status'], report['severity']), (0, 'WARN', 'MONITOR'),
+                         self.last_output)
+        self.assertIn('NVLink errors detected across 2 link(s): 3 Rx Errors; '
+                      'NVLink error counters not fully evaluated: '
+                      'GPU 0 lacks 2 of 22 counter values (first: Link 0 Symbol Errors)',
+                      self.last_output)
 
     def test_other_nvlink_types_keep_the_legacy_error_counters(self):
         fabric = ''.join(f'{i}, Completed, Success\n' for i in range(8))

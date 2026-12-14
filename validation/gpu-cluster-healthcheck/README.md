@@ -257,6 +257,7 @@ Validates GPU interconnect topology:
 - Checks `nvidia-fabricmanager` service status (RESET severity if not running)
   - On P7-VeraRubin instances, checks GPU fabric registration instead (`nvidia-smi --query-gpu=index,fabric.state,fabric.status`; RESET severity unless every GPU of the profile reports `Completed` and `Success`) and saves the query output to `fabric-state.txt`
 - Queries NVLink error counters (`nvidia-smi nvlink -e`) and warns on non-zero replay, recovery, or CRC errors
+  - On P7-VeraRubin instances, reads eleven NVLink5 counters instead, such as `Rx Errors`, `Symbol Errors` and `Link recovery failed events`, and warns on a non-zero total since the driver was loaded. It reports no errors only if every link of every GPU in the output has all eleven counters, and otherwise warns and names each GPU that has no link lines or lacks counters
 - Verifies PCIe switch groupings
 - On B200 instances: additional `nvidia-smi topo -p2p rwn` check
 
@@ -556,7 +557,7 @@ journalctl -k | grep -i "NVRM.*Xid"
 
 ### NVLink error counters show non-zero values
 
-Non-zero replay, recovery, or CRC errors indicate NVLink degradation. Check individual link status:
+Non-zero replay, recovery, or CRC errors indicate NVLink degradation. On P7-VeraRubin instances, the warning names each of the eleven NVLink5 counters whose total is not zero, and each GPU whose counters could not all be read. Check individual link status:
 
 ```bash
 nvidia-smi nvlink -e        # Error counters
