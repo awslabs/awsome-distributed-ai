@@ -1,0 +1,145 @@
+# Kubeflow Trainer TrainJob that runs the llama3_2_1b configuration of this example
+# (models/llama3_2_1b.txt) with PyTorch FSDP on P7-VeraRubin over multi-node NVLink.
+# One pod per instance, 4 Rubin GPUs per pod. All pods share one
+# ComputeDomain (IMEX channel) and request no EFA devices. The image is built from ../Dockerfile
+# on the NGC PyTorch container, the data streams from the Hugging Face Hub, and the checkpoints
+# go to /checkpoints/fsdp-p7-verarubin on the volume claim. See "7. Run on P7-VeraRubin with
+# Kubeflow Trainer" in README.md.
+# Render with: envsubst < llama3_2_1b-fsdp-p7-verarubin.yaml | kubectl apply -f -
+# after exporting IMAGE_URI, NUM_NODES, FSX_PVC_NAME and HF_TOKEN.
+# To stop a job, delete the TrainJob first and wait for its pods to go before deleting the
+# ComputeDomain. Do not use "kubectl delete -f" on this file while the job is running.
+---
+apiVersion: resource.nvidia.com/v1beta1
+kind: ComputeDomain
+metadata:
+  name: fsdp-p7-verarubin-compute-domain
+spec:
+  numNodes: 0
+  channel:
+    resourceClaimTemplate:
+      name: fsdp-p7-verarubin-compute-domain-channel
+---
+apiVersion: trainer.kubeflow.org/v1alpha1
+kind: TrainingRuntime
+metadata:
+  name: fsdp-p7-verarubin
+spec:
+  mlPolicy:
+    numNodes: 1
+    torch: {}
+  template:
+    spec:
+      replicatedJobs:
+        - name: node
+          template:
+            metadata:
+              labels:
+                trainer.kubeflow.org/trainjob-ancestor-step: trainer
+            spec:
+              backoffLimit: 0
+              template:
+                spec:
+                  restartPolicy: Never
+                  affinity:
+                    nodeAffinity:
+                      requiredDuringSchedulingIgnoredDuringExecution:
+                        nodeSelectorTerms:
+                          - matchExpressions:
+                              - key: node.kubernetes.io/instance-type
+                                operator: In
+                                values:
+                                  - p7-verarubin.88xlarge
+                                  - p7n-verarubin.88xlarge
+                    podAffinity:
+                      requiredDuringSchedulingIgnoredDuringExecution:
+                        - labelSelector:
+                            matchLabels:
+                              jobset.sigs.k8s.io/jobset-name: fsdp-p7-verarubin
+                          topologyKey: nvidia.com/gpu.clique
+                    podAntiAffinity:
+                      requiredDuringSchedulingIgnoredDuringExecution:
+                        - labelSelector:
+                            matchLabels:
+                              jobset.sigs.k8s.io/jobset-name: fsdp-p7-verarubin
+                          topologyKey: kubernetes.io/hostname
+                  containers:
+                    - name: node
+                      image: ${IMAGE_URI}
+                      workingDir: /fsdp
+                      env:
+                        - name: NCCL_MNNVL_ENABLE
+                          value: "1"
+                        - name: NCCL_CUMEM_ENABLE
+                          value: "1"
+                        - name: NCCL_NVLS_ENABLE
+                          value: "0"
+                        - name: NCCL_DEBUG
+                          value: INFO
+                        - name: PYTORCH_CUDA_ALLOC_CONF
+                          value: "expandable_segments:True"
+                        - name: NCCL_SOCKET_IFNAME
+                          value: "^lo"
+                        - name: TORCH_NCCL_ASYNC_ERROR_HANDLING
+                          value: "1"
+                        - name: HF_TOKEN
+                          value: "${HF_TOKEN}"
+                      resources:
+                        limits:
+                          nvidia.com/gpu: 4
+                        claims:
+                          - name: compute-domain-channel
+                      volumeMounts:
+                        - name: shmem
+                          mountPath: /dev/shm
+                        - name: checkpoints
+                          mountPath: /checkpoints
+                  resourceClaims:
+                    - name: compute-domain-channel
+                      resourceClaimTemplateName: fsdp-p7-verarubin-compute-domain-channel
+                  volumes:
+                    - name: shmem
+                      emptyDir:
+                        medium: Memory
+                    - name: checkpoints
+                      persistentVolumeClaim:
+                        claimName: ${FSX_PVC_NAME}
+---
+apiVersion: trainer.kubeflow.org/v1alpha1
+kind: TrainJob
+metadata:
+  name: fsdp-p7-verarubin
+spec:
+  runtimeRef:
+    apiGroup: trainer.kubeflow.org
+    kind: TrainingRuntime
+    name: fsdp-p7-verarubin
+  trainer:
+    numNodes: ${NUM_NODES}
+    numProcPerNode: 4
+    command:
+      - bash
+      - -c
+      - |
+        trap 'nvidia-smi nvlink -gt d' EXIT
+        nvidia-smi nvlink -gt d
+        python3 -m torch.distributed.run /fsdp/train.py \
+          --max_context_width=8192 \
+          --num_key_value_heads=2 \
+          --intermediate_size=8192 \
+          --hidden_width=2048 \
+          --num_layers=16 \
+          --num_heads=32 \
+          --model_type=llama_v3 \
+          --tokenizer=hf-internal-testing/llama-tokenizer \
+          --checkpoint_freq=50 \
+          --validation_freq=100 \
+          --max_steps=100 \
+          --epochs=1 \
+          --checkpoint_dir=/checkpoints/fsdp-p7-verarubin \
+          --dataset=allenai/c4 \
+          --dataset_config_name=en \
+          --train_batch_size=1 \
+          --val_batch_size=1 \
+          --sharding_strategy=full \
+          --offload_activations=1

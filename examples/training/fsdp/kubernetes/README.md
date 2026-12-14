@@ -266,6 +266,86 @@ kubectl delete -f ./llama3_1_8b-fsdp.yaml
 
 If you wish to launch a new job, you must first stop the previous one, even if it is in `Completed` state.
 
+## 7. Run on P7-VeraRubin with Kubeflow Trainer
+
+This section runs the `llama3_2_1b` configuration of this example (`models/llama3_2_1b.txt`) with FSDP on two or more instances of one P7-VeraRubin UltraServer, with the GPUs of the instances exchanging the FSDP traffic over multi-node NVLink. It uses the manifest `llama3_2_1b-fsdp-p7-verarubin.yaml`, which starts the job as a Kubeflow Trainer `TrainJob` and not as a `PyTorchJob`, so it does not need the training operator of section 0.5. A `TrainJob` is the job object of [Kubeflow Trainer](https://github.com/kubeflow/trainer): it starts the pods from a training runtime (`TrainingRuntime`) that holds the pod template, and it sets the `PET_*` variables from which `torch.distributed.run` forms one process group across the pods.
+
+### 7.1. Prerequisites
+
+- Instances of type `p7-verarubin.88xlarge` or `p7n-verarubin.88xlarge` in one UltraServer. Both types are arm64 and have 4 Rubin GPUs each, and the 72 GPUs of an UltraServer share one NVLink domain. The nodes need an NVIDIA driver of branch R620 or later, because the NGC PyTorch container 26.11 is based on CUDA 13.5 and the [CUDA 13.5 release notes](https://docs.nvidia.com/cuda/archive/13.5.0/cuda-toolkit-release-notes/index.html) name R620 as its driver branch.
+- The NVIDIA DRA driver with ComputeDomains enabled and NVIDIA GPU Feature Discovery, as [Use P6e-GB200 UltraServers with Amazon EKS](https://docs.aws.amazon.com/eks/latest/userguide/ml-eks-nvidia-ultraserver.html) describes for multi-node NVLink. A ComputeDomain is an object of the DRA driver that creates an IMEX channel for the pods that claim it, and the IMEX channel is what lets processes on different instances share GPU memory over NVLink ([ComputeDomain guide](https://github.com/kubernetes-sigs/dra-driver-nvidia-gpu/blob/v0.5.1/site/content/docs/guides/compute-domain-workloads.md)). GPU Feature Discovery labels each node with its NVLink domain in `nvidia.com/gpu.clique`, and the manifest places all pods on nodes with the same value.
+- Kubeflow Trainer `v2.4.0`, installed with the commands below.
+- An Amazon FSx for Lustre file system with a PersistentVolumeClaim. The job writes its checkpoints there.
+- A Hugging Face access token, created as in section 3. The job streams `allenai/c4` from the Hugging Face Hub, so the pods need access to it, and without a token the requests of all ranks can reach the Hub's rate limit for anonymous clients.
+
+Install Kubeflow Trainer and wait until its controllers are ready:
+
+```bash
+kubectl apply --server-side -k "https://github.com/kubeflow/trainer.git/manifests/overlays/manager?ref=v2.4.0"
+kubectl wait --for=condition=Available --timeout=300s -n kubeflow-system deployment/kubeflow-trainer-controller-manager deployment/jobset-controller-manager
+```
+
+The overlay also installs JobSet. A cluster that already has Kubeflow Trainer `v2.4.0` skips this step.
+
+Run the other commands of this section in the namespace that holds the volume claim, because the manifest names no namespace.
+
+### 7.2. Build and push the container image
+
+`REGISTRY`, the `fsdp` repository and the registry login are as in sections 1 and 2. Build the image for linux/arm64 and push it:
+
+```bash
+export IMAGE_URI=${REGISTRY}fsdp:p7-verarubin
+pushd ../
+docker buildx build --platform linux/arm64 --target base --build-arg BASE_IMAGE=nvcr.io/nvidia/pytorch:26.11-py3 --build-arg REQUIREMENTS=requirements-p7-verarubin.txt -t ${IMAGE_URI} --push .
+popd
+```
+
+`BASE_IMAGE` replaces the nccl-tests image with the NGC PyTorch container 26.11, which brings its own PyTorch, CUDA and NCCL and is the first release with general availability support for Rubin GPUs ([release notes](https://docs.nvidia.com/deeplearning/frameworks/pytorch-release-notes/rel-26-11.html)). `REQUIREMENTS` makes pip install `src/requirements-p7-verarubin.txt` instead of `src/requirements.txt`; that file lists `datasets` and `transformers` and no torch, so the PyTorch of the container stays. `--target base` leaves out the HyperPod stage of section 4a. A build on an x86_64 host needs QEMU emulation in Docker for linux/arm64.
+
+### 7.3. Launch the training job
+
+Set `FSX_PVC_NAME` to the name of your volume claim and replace `<YOUR HF ACCESS TOKEN>` with your Hugging Face token, then render and apply the manifest:
+
+```bash
+export IMAGE_URI=${REGISTRY}fsdp:p7-verarubin
+export NUM_NODES=2
+export FSX_PVC_NAME=fsx-claim
+export HF_TOKEN="<YOUR HF ACCESS TOKEN>"
+envsubst < llama3_2_1b-fsdp-p7-verarubin.yaml | kubectl apply -f -
+```
+
+The manifest creates the ComputeDomain `fsdp-p7-verarubin-compute-domain`, the training runtime `fsdp-p7-verarubin` and the TrainJob `fsdp-p7-verarubin`. Kubeflow Trainer starts `NUM_NODES` pods, one per instance, each with 4 GPUs and the IMEX channel of the ComputeDomain. The job trains for 100 steps in one epoch (`--max_steps=100 --epochs=1`) and shards the model over all GPUs (`--sharding_strategy=full`), so every step moves data between the instances.
+
+The run writes two checkpoints, `llama_v3-50steps` and `llama_v3-100steps`, of about 14 GB each, 28 GB in total, to `/checkpoints/fsdp-p7-verarubin` on the volume. The manifest passes no `--resume_from_checkpoint`, so a later run starts again from step 0 and overwrites them.
+
+In the manifest, `NCCL_MNNVL_ENABLE=1` asks NCCL for multi-node NVLink, and `NCCL_CUMEM_ENABLE=1` makes NCCL allocate its buffers with the CUDA cuMem API, which multi-node NVLink requires. `NCCL_NVLS_ENABLE=0` turns NVLink SHARP off, as NVIDIA's Megatron-Bridge sets for every hardware recipe ([`COMMON_RECIPE_ENV_VARS`](https://github.com/NVIDIA-NeMo/Megatron-Bridge/blob/2e5d458814049b7b4d9bbd20ec1ce5955d70dda8/src/megatron/bridge/recipes/utils/environment_utils.py#L22-L27)); remove it to let NCCL decide. `NCCL_DEBUG=INFO` prints the NCCL lines that section 7.4 checks.
+
+### 7.4. Check the job
+
+```bash
+kubectl get pods -l jobset.sigs.k8s.io/jobset-name=fsdp-p7-verarubin -o wide
+kubectl get trainjob fsdp-p7-verarubin
+kubectl logs -l jobset.sigs.k8s.io/jobset-name=fsdp-p7-verarubin --tail=-1 --prefix
+```
+
+The first command shows the state of each pod and its node. The pods must be on different instances, and a pod does not start until the IMEX daemon on its node is ready ([ComputeDomain guide](https://github.com/kubernetes-sigs/dra-driver-nvidia-gpu/blob/v0.5.1/site/content/docs/guides/compute-domain-workloads.md)). Add `-f` to the `kubectl logs` command to follow the log, and with more than five pods also `--max-log-requests=${NUM_NODES}`, because `kubectl` follows at most five pods by default. `--prefix` puts the pod name in front of each line. Check these lines:
+
+- NVLink between the instances. `NCCL_MNNVL_ENABLE=1` asks NCCL to use NVLink between the instances, but NCCL can still start without it and send the traffic between the pods over sockets, so check the NCCL lines of every run. Over multi-node NVLink, the log shows a communicator with `nRanks 8 nNodes 1 ... MNNVL 1` (for 2 instances) and `via P2P/MNNVL` on a channel between ranks of different pods. After a fallback to sockets, it shows `nNodes 2 ... MNNVL 0` and `via NET/Socket` between the pods. `Using network Socket` appears in both cases, because the pods have no EFA device. If NCCL stops with a warning that starts with `MNNVL (cliqueSize` and says `is available but not working on this system`, the IMEX channel is not usable in the pod.
+- The NVLink data counters (`nvidia-smi nvlink -gt d`) that each pod prints before and after the training grow on every GPU. They also grow from traffic between the GPUs of one instance, so the NCCL lines above decide whether the traffic between the instances used NVLink.
+- Training. The pod whose name starts with `fsdp-p7-verarubin-node-0-0` (rank 0) prints a `Batch <n> Loss:` line for each batch up to batch 99, then `Batch 99 Validation loss:`. `Writing checkpoint to /checkpoints/fsdp-p7-verarubin/llama_v3-50steps.` and `Writing checkpoint to /checkpoints/fsdp-p7-verarubin/llama_v3-100steps.` are each followed by `Completed checkpoint.`.
+- End. Both pods end as `Completed`, and `kubectl get trainjob fsdp-p7-verarubin` shows `Complete`. A failed run shows the `Failed` condition.
+
+### 7.5. Stop and delete the job
+
+Delete the TrainJob first, wait until its pods are gone, and only then delete the ComputeDomain. Use the same order to stop a running job:
+
+```bash
+kubectl delete trainjob fsdp-p7-verarubin && kubectl wait --for=delete pod -l jobset.sigs.k8s.io/jobset-name=fsdp-p7-verarubin --timeout=600s && kubectl delete computedomain fsdp-p7-verarubin-compute-domain
+kubectl delete trainingruntime fsdp-p7-verarubin
+```
+
+Do not run `kubectl delete -f` on the manifest while the job runs: it deletes the ComputeDomain together with the job.
+
 ## References
 
 Llama 2 and  Llama 3.x models parameters are based on the values in the [Llama 2 paper](https://arxiv.org/abs/2307.09288) and [Llama 3 paper](https://arxiv.org/abs/2407.21783)
