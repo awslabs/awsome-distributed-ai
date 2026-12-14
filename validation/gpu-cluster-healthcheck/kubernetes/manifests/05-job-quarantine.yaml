@@ -8,6 +8,10 @@
 # This runs DCGM L4 (check 4) and EFA loopback (check 6) on the target node.
 # The node should be cordoned first:
 #   kubectl cordon <node>
+# While the Job runs, the node carries the label
+# gpu-healthcheck.aws-samples.io/mode=quarantine and the agent DaemonSet is
+# off the node. If the Job stops before it removes the label, remove it:
+#   kubectl label node <node> gpu-healthcheck.aws-samples.io/mode-
 
 apiVersion: batch/v1
 kind: Job
@@ -65,9 +69,36 @@ spec:
 
               echo "=== GPU Quarantine Check: ${NODE} ==="
 
-              # Label node to signal dcgm-exporter should back off
-              kubectl label node "${NODE}" \
-                  "${LABEL_PREFIX}/mode=quarantine" --overwrite
+              # Put the node in quarantine mode and remove the result of an
+              # earlier run in one patch, so that a node in quarantine never
+              # shows an older result. The agent DaemonSet does not run on a
+              # node with this label, so its controller deletes the agent pod
+              # and the nv-hostengine that the agent started with it.
+              kubectl patch node "${NODE}" --type merge -p "{\"metadata\": {
+                  \"labels\": {\"${LABEL_PREFIX}/mode\": \"quarantine\"},
+                  \"annotations\": {\"${LABEL_PREFIX}/quarantine-result\": null}}}"
+
+              # Check 4 uses a running nv-hostengine and starts one only if
+              # there is none, so wait until the agent pod is gone.
+              echo "--- Waiting up to 300 s for the agent pod to leave ${NODE} ---"
+              agent_gone=false
+              deadline=$((SECONDS + 300))
+              while (( SECONDS < deadline )); do
+                  if agent=$(kubectl get pods -n gpu-healthcheck \
+                          -l app.kubernetes.io/name=gpu-healthcheck,app.kubernetes.io/component=agent \
+                          --field-selector "spec.nodeName=${NODE}" -o name) \
+                          && [[ -z "${agent}" ]]; then
+                      agent_gone=true
+                      break
+                  fi
+                  sleep 5
+              done
+              if [[ "${agent_gone}" != "true" ]]; then
+                  echo "ERROR: agent pod still on ${NODE} after 300 s (${agent:-kubectl get pods failed}); DCGM L4 not started"
+                  kubectl label node "${NODE}" "${LABEL_PREFIX}/mode-"
+                  exit 1
+              fi
+              echo "No agent pod on ${NODE}"
 
               # Run DCGM L4 (check 4). L4 can run longer than the
               # orchestrator's default per-check timeout (900 s).

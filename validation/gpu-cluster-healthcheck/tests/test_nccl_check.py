@@ -993,6 +993,18 @@ log_result "6-efa-loopback" "PASS" "new execution"
                 self.assertIn(expected, (SUITE / 'instance-profiles.conf').read_text().splitlines())
                 self.assertIn(expected, configmap)
 
+    def test_agent_leaves_a_node_in_quarantine_before_dcgm_l4(self):
+        # Text checks only: whether Kubernetes deletes the pod is not tested here.
+        agent = (SUITE / 'kubernetes/manifests/03-daemonset-agent.yaml').read_text()
+        job = (SUITE / 'kubernetes/manifests/05-job-quarantine.yaml').read_text()
+        self.assertRegex(agent, r'- key: gpu-healthcheck\.aws-samples\.io/mode\n\s+operator: NotIn\n'
+                                r'\s+values: \["quarantine"\]\n')
+        mark = job.index('\\"${LABEL_PREFIX}/mode\\": \\"quarantine\\"')
+        clear = job.index('\\"${LABEL_PREFIX}/quarantine-result\\": null')
+        wait = job.index('--field-selector "spec.nodeName=${NODE}"')
+        self.assertLess(max(mark, clear), wait)
+        self.assertLess(wait, job.index('--check 4'))
+
 
 class TopologyFabricTests(unittest.TestCase):
     """Check 3 fabric step, with all GPU and process commands mocked.

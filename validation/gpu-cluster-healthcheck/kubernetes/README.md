@@ -26,7 +26,7 @@ The Kubernetes deployment consists of three components:
 
 ### How It Works
 
-1. The **DaemonSet agent** runs on every GPU node (selected by `nvidia.com/gpu.present=true`). It runs fast checks (nvidia-smi, EFA, topology) every 5 minutes and DCGM L2 every 6 hours.
+1. The **DaemonSet agent** runs on every GPU node (selected by `nvidia.com/gpu.present=true`) except a node that a quarantine Job has labeled `gpu-healthcheck.aws-samples.io/mode=quarantine`. It runs fast checks (nvidia-smi, EFA, topology) every 5 minutes and DCGM L2 every 6 hours.
 
 2. On failure, the agent:
    - Labels the node: `gpu-healthcheck.aws-samples.io/status=fail`
@@ -192,6 +192,10 @@ kubectl get node <NODE> -o jsonpath='{.metadata.annotations.gpu-healthcheck\.aws
 
 ### Quarantine a Suspect Node
 
+The quarantine Job first labels the node `gpu-healthcheck.aws-samples.io/mode=quarantine` and removes the `quarantine-result` annotation of an earlier run. The agent DaemonSet does not run on a node with that label, so Kubernetes deletes the agent pod, and with it the `nv-hostengine` that the agent started. The Job waits up to 300 s until no agent pod is on the node, then runs DCGM L4. Check 4 starts an `nv-hostengine` in the Job's pod unless one is already running on the host, such as the engine of a DCGM service installed on the host. If the agent pod is still there after 300 s, the Job removes the label and fails without running DCGM L4. When the Job ends, it removes the label and the DaemonSet starts the agent on the node again.
+
+While the agent is off the node, it does not check the node. Its shutdown handler can remove the unhealthy taint and set the status label to `agent-stopped`. The cordon in step 1 keeps new pods off the node.
+
 ```bash
 # 1. Cordon the node (prevent new pods)
 kubectl cordon <NODE>
@@ -207,6 +211,15 @@ kubectl logs -n gpu-healthcheck job/gpu-quarantine-<NODE> -f
 
 # 5. Check result
 kubectl get node <NODE> -o jsonpath='{.metadata.annotations.gpu-healthcheck\.aws-samples\.io/quarantine-result}' | python3 -m json.tool
+```
+
+Read the result from the annotation: the agent rewrites the status and severity labels when it runs on the node again.
+
+If the Job stops before it removes the label (for example, when its container is OOM-killed), the label stays and the agent stays off the node. Check for the label and remove it:
+
+```bash
+kubectl get node <NODE> -L gpu-healthcheck.aws-samples.io/mode
+kubectl label node <NODE> gpu-healthcheck.aws-samples.io/mode-
 ```
 
 ### Return a Node to Service
@@ -265,7 +278,7 @@ The DaemonSet mounts these host paths read-only (except `/dev`):
 ## Limitations
 
 - **Check 5 (NCCL all_reduce)** is not included in the DaemonSet or sweeper because it requires multi-node coordination. Use an MPI Operator Job or similar for multi-node NCCL testing.
-- **DCGM L4** requires exclusive node access. The quarantine Job template assumes the node has been cordoned and drained before running.
+- **DCGM L4** requires exclusive node access. The quarantine Job template assumes the node has been cordoned and drained before running. It moves the agent off the node itself, as described in [Quarantine a Suspect Node](#quarantine-a-suspect-node).
 - The agent does **not** perform automatic node replacement. It taints and labels nodes; the operator (or automation built on top) decides whether to replace.
 - Instance profiles in the ConfigMap must be kept in sync with the main `instance-profiles.conf` file.
 

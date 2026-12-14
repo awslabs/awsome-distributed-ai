@@ -27,6 +27,22 @@ spec:
       nodeSelector:
         nvidia.com/gpu.present: "true"
 
+      # Leave a node while the quarantine Job runs there. The Job labels the
+      # node mode=quarantine before DCGM Level 4 and removes the label at the
+      # end. The DaemonSet controller applies this rule to running pods too:
+      # it deletes the agent pod from the labeled node, which stops the
+      # nv-hostengine that Check 1 started in this container, and creates the
+      # pod again when the label is gone. Level 4 then runs in an engine that
+      # the Job starts, with the Job's memory limit and DCGM_HOME_DIR.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: gpu-healthcheck.aws-samples.io/mode
+                    operator: NotIn
+                    values: ["quarantine"]
+
       # Must not be evicted -- health checks are critical infrastructure
       priorityClassName: system-node-critical
 
