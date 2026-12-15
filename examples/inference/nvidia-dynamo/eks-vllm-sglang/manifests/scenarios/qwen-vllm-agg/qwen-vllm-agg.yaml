@@ -1,0 +1,58 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+# Qwen3-0.6B with vLLM, aggregated: one worker does prefill and decode on 1 GPU.
+# Smoke test for the Dynamo operator, the runtime image and one GPU. Runs on any NVIDIA GPU node.
+# Follows examples/backends/vllm/deploy/agg.yaml in ai-dynamo/dynamo v1.7.1; the weights are read from the shared volume.
+# Rendered by scripts/03-deploy-scenario.sh (envsubst).
+apiVersion: nvidia.com/v1beta1
+kind: DynamoGraphDeployment
+metadata:
+  name: qwen-vllm-agg
+  namespace: ${NAMESPACE}
+spec:
+  backendFramework: vllm
+  components:
+  - name: Frontend
+    type: frontend
+    replicas: 1
+    podTemplate:
+      spec:
+        nodeSelector:
+          ${NODE_SELECTOR_KEY}: ${NODE_SELECTOR_VALUE}
+        containers:
+        - name: main
+          image: ${VLLM_IMAGE}
+          env:
+          - { name: HF_HUB_OFFLINE, value: "1" }
+          volumeMounts:
+          - { name: fsx, mountPath: /fsx, readOnly: true }
+        volumes:
+        - name: fsx
+          persistentVolumeClaim: { claimName: ${PVC} }
+  - name: worker
+    type: worker
+    replicas: 1
+    podTemplate:
+      spec:
+        nodeSelector:
+          ${NODE_SELECTOR_KEY}: ${NODE_SELECTOR_VALUE}
+        containers:
+        - name: main
+          image: ${VLLM_IMAGE}
+          workingDir: /workspace/examples/backends/vllm
+          command: ["python3", "-m", "dynamo.vllm"]
+          args:
+          - --model
+          - /fsx/models/qwen3-0.6b
+          - --served-model-name
+          - Qwen/Qwen3-0.6B
+          env:
+          - { name: HF_HUB_OFFLINE, value: "1" }
+          resources:
+            limits:
+              nvidia.com/gpu: "1"
+          volumeMounts:
+          - { name: fsx, mountPath: /fsx, readOnly: true }
+        volumes:
+        - name: fsx
+          persistentVolumeClaim: { claimName: ${PVC} }

@@ -1,0 +1,33 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+# One-time model download to the shared volume. Applied by scripts/02-download-model.sh via:
+#   envsubst '$JOB $NAMESPACE $MODEL_ID $MODEL_PATH $PVC $NODE_SELECTOR_KEY $NODE_SELECTOR_VALUE' | kubectl apply -f -
+# The token comes from hf-token-secret (gated models need a real one).
+apiVersion: batch/v1
+kind: Job
+metadata: { name: ${JOB}, namespace: ${NAMESPACE} }
+spec:
+  backoffLimit: 2
+  template:
+    spec:
+      restartPolicy: Never
+      nodeSelector:
+        ${NODE_SELECTOR_KEY}: ${NODE_SELECTOR_VALUE}
+      containers:
+        - name: download
+          image: python:3.11-slim
+          envFrom:
+            - secretRef: { name: hf-token-secret }
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -e
+              pip install -q "huggingface_hub[hf_transfer]==1.20.1"; export HF_HUB_ENABLE_HF_TRANSFER=1
+              if [ -f "${MODEL_PATH}/.download-complete" ]; then echo "already present, skipping"; exit 0; fi
+              python3 -c "from huggingface_hub import snapshot_download; snapshot_download('${MODEL_ID}', local_dir='${MODEL_PATH}', max_workers=16)"
+              touch "${MODEL_PATH}/.download-complete"
+              echo done; du -sh ${MODEL_PATH}
+          resources:
+            requests: { cpu: "8", memory: "16Gi" }
+          volumeMounts: [{ name: fsx, mountPath: /fsx }]
+      volumes: [{ name: fsx, persistentVolumeClaim: { claimName: ${PVC} } }]
