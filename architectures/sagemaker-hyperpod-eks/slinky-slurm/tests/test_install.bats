@@ -366,3 +366,15 @@ load 'helpers/setup'
     done < "${PROJECT_DIR}/install.sh"
     fail "Expected attach-role-policy in EBS CSI IAM role 'already exists' branch"
 }
+
+###########################
+## executable bits ########
+###########################
+
+@test "entrypoint scripts are committed as executable" {
+    for script in deploy.sh install.sh setup.sh destroy.sh; do
+        run git -C "${PROJECT_DIR}" ls-files -s "${script}"
+        assert_success
+        assert_output --regexp "^100755 "
+    done
+}
