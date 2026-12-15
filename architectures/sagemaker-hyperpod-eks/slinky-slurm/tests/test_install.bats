@@ -378,3 +378,12 @@ load 'helpers/setup'
         assert_output --regexp "^100755 "
     done
 }
+
+@test "install.sh: looks up the login NLB by service name, not a pre-1.2 label" {
+    # Chart v1.2.0+ labels the login Service app.kubernetes.io/instance=slurm-login-<name>,
+    # so the old instance=slurm selector never matched and the hostname was never printed.
+    run grep 'app.kubernetes.io/instance=slurm,' "${PROJECT_DIR}/install.sh"
+    assert_failure
+    run grep 'kubectl get service slurm-login-slinky -n slurm' "${PROJECT_DIR}/install.sh"
+    assert_success
+}

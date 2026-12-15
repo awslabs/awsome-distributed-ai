@@ -117,7 +117,7 @@ Test structure:
 - `tests/test_deploy.bats` — 85 unit tests for `deploy.sh` and `lib/deploy_helpers.sh`
 - `tests/test_setup.bats` — 21 unit tests for `setup.sh` argument parsing, profile
   resolution, and template substitution
-- `tests/test_install.bats` — 51 unit tests for `install.sh` argument parsing, version
+- `tests/test_install.bats` — 52 unit tests for `install.sh` argument parsing, version
   constants, install order, skip flags, existing cluster support, `helm upgrade --install`,
   IAM idempotency, `env_vars.sh` dependency validation, and EBS CSI/gp3 phases
 - `tests/test_destroy.bats` — 19 unit tests for `destroy.sh` argument parsing, teardown

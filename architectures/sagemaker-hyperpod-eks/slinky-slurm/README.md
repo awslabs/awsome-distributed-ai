@@ -191,7 +191,7 @@ aws eks update-kubeconfig --name $EKS_CLUSTER_NAME
 
 kubectl get nodes
 
-kubectl -n slurm get pods -l app.kubernetes.io/instance=slurm
+kubectl -n slurm get pods -l app.kubernetes.io/part-of=slurm
 ```
 
 Verify cert-manager and the AWS Load Balancer Controller are running:
@@ -229,7 +229,7 @@ Run `./destroy.sh --help` for all available options.
 SSH into the login node as root from the NLB endpoint:
 
 ```
-SLURM_LOGIN_HOSTNAME="$(kubectl get services -n slurm -l app.kubernetes.io/instance=slurm,app.kubernetes.io/name=login -o jsonpath="{.items[0].status.loadBalancer.ingress[0].hostname}")"
+SLURM_LOGIN_HOSTNAME="$(kubectl get service slurm-login-slinky -n slurm -o jsonpath="{.status.loadBalancer.ingress[0].hostname}")"
 
 ssh -i ~/.ssh/id_ed25519_slurm -p 22 root@$SLURM_LOGIN_HOSTNAME
 ```
@@ -362,7 +362,7 @@ NVLink (NV18 indicates 18 NVLink connections). The GPUs are split across two NUM
 SSH into the login pod as root, clone the repo, and create a checkpoints directory:
 
 ```
-SLURM_LOGIN_HOSTNAME="$(kubectl get services -n slurm -l app.kubernetes.io/instance=slurm,app.kubernetes.io/name=login -o jsonpath="{.items[0].status.loadBalancer.ingress[0].hostname}")"
+SLURM_LOGIN_HOSTNAME="$(kubectl get service slurm-login-slinky -n slurm -o jsonpath="{.status.loadBalancer.ingress[0].hostname}")"
 
 ssh -i ~/.ssh/id_ed25519_slurm -p 22 root@$SLURM_LOGIN_HOSTNAME
 

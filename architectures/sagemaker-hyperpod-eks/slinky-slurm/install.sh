@@ -632,9 +632,8 @@ echo "Waiting for NLB endpoint..."
 
 SLURM_LOGIN_HOSTNAME=""
 for i in $(seq 1 60); do
-    SLURM_LOGIN_HOSTNAME=$(kubectl get services -n slurm \
-        -l app.kubernetes.io/instance=slurm,app.kubernetes.io/name=login \
-        -o jsonpath="{.items[0].status.loadBalancer.ingress[0].hostname}" 2>/dev/null || true)
+    SLURM_LOGIN_HOSTNAME=$(kubectl get service slurm-login-slinky -n slurm \
+        -o jsonpath="{.status.loadBalancer.ingress[0].hostname}" 2>/dev/null || true)
 
     if [[ -n "${SLURM_LOGIN_HOSTNAME}" ]]; then
         break
@@ -660,5 +659,5 @@ fi
 
 echo ""
 echo "  Verify cluster status:"
-echo "    kubectl -n slurm get pods -l app.kubernetes.io/instance=slurm"
+echo "    kubectl -n slurm get pods -l app.kubernetes.io/part-of=slurm"
 echo ""
