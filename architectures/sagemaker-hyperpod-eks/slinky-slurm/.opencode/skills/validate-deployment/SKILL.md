@@ -150,7 +150,7 @@ sacctmgr show clusters
 
 ```
 PARTITION  AVAIL  TIMELIMIT  NODES  STATE  NODELIST
-slinky*    up     infinite   4      idle   slurm-slurmd-slinky-[0-3]
+slinky*    up     infinite   4      idle   slinky-[0-3]
 ```
 
 Node count should match `--instance-count` used during deployment.

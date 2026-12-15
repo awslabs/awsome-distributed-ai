@@ -9,7 +9,7 @@ set -euo pipefail
 ###########################
 
 REPO_NAME="dlc-slurmd"
-IMAGE_TAG="25.11.1-ubuntu24.04"
+IMAGE_TAG="26.05.6-ubuntu24.04"
 AWS_REGION=$(aws configure get region 2>/dev/null || echo "us-west-2")
 AWS_ACCOUNT_ID=""
 INSTANCE_TYPE=""
@@ -47,7 +47,7 @@ Optional:
   --instance-count <N>      Number of accelerated instances / Slurm worker
                             replicas (default: 4)
   --repo-name <name>        ECR repository name (default: dlc-slurmd)
-  --tag <tag>               Image tag (default: 25.11.1-ubuntu24.04)
+  --tag <tag>               Image tag (default: 26.05.6-ubuntu24.04)
   --region <region>         AWS region (default: AWS CLI configured or us-west-2)
   --local-build             Build image locally instead of CodeBuild
   --skip-build              Skip image build (use existing image in ECR)

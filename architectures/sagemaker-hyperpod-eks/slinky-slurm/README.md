@@ -62,10 +62,20 @@ associated with your HyperPod cluster, as well as the component affinity rules i
 `slurm-values.yaml.template` to modify how they are spread across your nodes.
 
 Testing used
-[Slurm Operator v1.0.1](https://github.com/orgs/slinkyproject/packages/container/package/charts/slurm-operator)
+[Slurm Operator v1.3.0](https://github.com/orgs/slinkyproject/packages/container/package/charts/slurm-operator)
 and
-[Slurm Cluster v1.0.1](https://github.com/orgs/slinkyproject/packages/container/package/charts/slurm)
-Helm charts pulled as OCI artifacts from the Slinky container registry.
+[Slurm Cluster v1.3.0](https://github.com/orgs/slinkyproject/packages/container/package/charts/slurm)
+Helm charts pulled as OCI artifacts from the Slinky container registry, on Kubernetes 1.35
+with Slurm 26.05. Slurm operator v1.3.0 supports Kubernetes 1.35 and newer
+([compatibility matrix](https://github.com/SlinkyProject/slurm-operator#compatibility-matrix)).
+
+> [!NOTE]
+> Slurm chart v1.2.0+ no longer creates a partition per NodeSet or a default `all`
+> partition, and no longer sets GPU-related `slurm.conf` options such as `GresTypes=gpu`.
+> `slurm-values.yaml.template` enables the `slinky` NodeSet partition as the default and
+> restores those options under `controller.extraConfMap`. The login node `sshd` settings
+> are delivered as a drop-in ConfigMap (`slurm-login-sshd-config`) mounted under
+> `/etc/ssh/sshd_config.d/`, replacing the deprecated `extraSshdConfig` field.
 
 Worker pods were built with Python 3.12.8 + PyTorch 2.6.0 + CUDA 12.6 + NCCL 2.23.4 +
 EFA Installer 1.38.0 (bundled with OFI NCCL plugin) pre-installed in the container image.
@@ -232,8 +242,7 @@ Check the available nodes:
 sinfo
 
 PARTITION AVAIL  TIMELIMIT  NODES  STATE NODELIST
-slinky       up   infinite      4   idle slinky-[0-3]
-all*         up   infinite      4   idle slinky-[0-3]
+slinky*      up   infinite      4   idle slinky-[0-3]
 ```
 
 Note that in both scenarios (using 4 `ml.g5.8xlarge` instances or 2 `ml.p5.48xlarge`

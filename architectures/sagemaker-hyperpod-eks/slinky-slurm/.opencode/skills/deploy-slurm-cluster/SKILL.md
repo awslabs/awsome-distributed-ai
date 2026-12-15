@@ -206,26 +206,26 @@ kubectl wait --for=condition=Ready mariadb/mariadb -n slurm --timeout=300s
 ### Phase H: Slurm Operator Installation
 
 1. Deletes stale CRDs if upgrading from an older version
-2. Installs `slurm-operator` OCI chart (v1.0.1) in `slinky` namespace
+2. Installs `slurm-operator` OCI chart (v1.3.0) in `slinky` namespace
 
 ```bash
 # What the script runs:
 helm install slurm-operator \
     oci://ghcr.io/slinkyproject/charts/slurm-operator \
-    --version=1.0.1 --namespace=slinky --create-namespace \
+    --version=1.3.0 --namespace=slinky --create-namespace \
     --set crds.enabled=true --wait
 ```
 
 ### Phase I: Slurm Cluster Installation
 
-Installs the `slurm` OCI chart (v1.0.1) with the generated values file:
+Installs the `slurm` OCI chart (v1.3.0) with the generated values file:
 
 ```bash
 # What the script runs:
 helm install slurm \
     oci://ghcr.io/slinkyproject/charts/slurm \
     --values=slurm-values.yaml \
-    --version=1.0.1 --namespace=slurm
+    --version=1.3.0 --namespace=slurm
 ```
 
 ### Phase J: NLB Configuration
@@ -309,7 +309,7 @@ validation.
 | LB Controller `unable to resolve at least one subnet` | Public subnets missing `kubernetes.io/role/elb=1` tag | Run the subnet tagging step in `install.sh` or tag manually |
 | Pod Identity association fails | EKS Pod Identity addon not enabled | Enable via: `aws eks create-addon --cluster-name <name> --addon-name eks-pod-identity-agent` |
 | MariaDB wait times out | EBS CSI driver not installed or `gp3` StorageClass missing | Check: `kubectl get sc gp3`; see HyperPod EBS CSI docs |
-| Slurm operator install fails | OCI registry unreachable | Verify: `helm show chart oci://ghcr.io/slinkyproject/charts/slurm-operator --version 1.0.1` |
+| Slurm operator install fails | OCI registry unreachable | Verify: `helm show chart oci://ghcr.io/slinkyproject/charts/slurm-operator --version 1.3.0` |
 | `slurm-values.yaml not found` with `--skip-setup` | Values file not generated | Run `setup.sh` first, or remove `--skip-setup` |
 | `EKS_CLUSTER_NAME not set` | `env_vars.sh` missing or not sourced | Run `deploy.sh` first, or manually create `env_vars.sh` |
 | NLB hostname not available | NLB provisioning still in progress | Wait 2-3 minutes and check: `kubectl get svc slurm-login-slinky -n slurm` |

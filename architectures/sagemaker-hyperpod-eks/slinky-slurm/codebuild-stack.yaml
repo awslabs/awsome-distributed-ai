@@ -11,7 +11,7 @@ Parameters:
     Description: ECR repository name for the slurmd container image.
   ImageTag:
     Type: String
-    Default: 25.11.1-ubuntu24.04
+    Default: 26.05.6-ubuntu24.04
     Description: Default image tag for the container build.
   SourceS3Bucket:
     Type: String

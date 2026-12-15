@@ -91,6 +91,18 @@ load 'helpers/setup'
     assert_output --partial '1.11.0'
 }
 
+@test "install.sh: defines SLURM_OPERATOR_VERSION 1.3.0" {
+    run grep '^SLURM_OPERATOR_VERSION=' "${PROJECT_DIR}/install.sh"
+    assert_success
+    assert_output 'SLURM_OPERATOR_VERSION="1.3.0"'
+}
+
+@test "install.sh: defines SLURM_CHART_VERSION 1.3.0" {
+    run grep '^SLURM_CHART_VERSION=' "${PROJECT_DIR}/install.sh"
+    assert_success
+    assert_output 'SLURM_CHART_VERSION="1.3.0"'
+}
+
 @test "install.sh: defines LB_CONTROLLER_IAM_ROLE_NAME" {
     run grep 'LB_CONTROLLER_IAM_ROLE_NAME=' "${PROJECT_DIR}/install.sh"
     assert_success

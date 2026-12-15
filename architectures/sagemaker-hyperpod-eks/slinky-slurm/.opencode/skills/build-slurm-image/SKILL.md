@@ -138,7 +138,7 @@ ls -la ~/.ssh/id_ed25519_slurm*
    ```bash
    aws ecr describe-images \
        --repository-name dlc-slurmd \
-       --image-ids imageTag=25.11.1-ubuntu24.04
+       --image-ids imageTag=26.05.6-ubuntu24.04
    ```
 
 2. Fails with an error if the image is not found
@@ -184,7 +184,7 @@ Required:
 Optional:
   --instance-count <N>      Number of compute node replicas (default: varies by instance type)
   --repo-name <name>        ECR repository name (default: dlc-slurmd)
-  --tag <tag>               Image tag (default: 25.11.1-ubuntu24.04)
+  --tag <tag>               Image tag (default: 26.05.6-ubuntu24.04)
   --region <region>         AWS region (default: AWS CLI configured or us-west-2)
   --local-build             Build image locally instead of CodeBuild
   --skip-build              Skip image build (use existing image in ECR)
@@ -210,7 +210,7 @@ ls ~/.ssh/id_ed25519_slurm
 AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
 aws ecr describe-images \
     --repository-name dlc-slurmd \
-    --image-ids imageTag=25.11.1-ubuntu24.04 \
+    --image-ids imageTag=26.05.6-ubuntu24.04 \
     --region "${AWS_REGION:-us-west-2}"
 ```
 

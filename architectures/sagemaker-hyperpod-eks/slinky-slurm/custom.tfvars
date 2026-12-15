@@ -1,4 +1,4 @@
-kubernetes_version    = "1.34"
+kubernetes_version    = "1.35"
 eks_cluster_name      = "slinky-eks-cluster"
 hyperpod_cluster_name = "slinky-hp-cluster"
 resource_name_prefix  = "slinky-hp-eks"

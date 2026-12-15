@@ -757,7 +757,7 @@ load 'helpers/setup'
     resolve_helm_profile "ml.g5.8xlarge" 4
 
     sed -e "s|\${image_repository}|123456789012.dkr.ecr.us-west-2.amazonaws.com/dlc-slurmd|g" \
-        -e "s|\${image_tag}|25.11.1-ubuntu24.04|g" \
+        -e "s|\${image_tag}|26.05.6-ubuntu24.04|g" \
         -e "s|\${ssh_key}|ssh-ed25519 AAAAC3test test@example.com|g" \
         -e "s|\${mgmt_instance_type}|${MGMT_INSTANCE_TYPE}|g" \
         -e "s|\${accel_instance_type}|${HELM_ACCEL_INSTANCE_TYPE}|g" \
@@ -790,7 +790,7 @@ load 'helpers/setup'
     resolve_helm_profile "ml.p5.48xlarge" 2
 
     sed -e "s|\${image_repository}|123456789012.dkr.ecr.us-west-2.amazonaws.com/dlc-slurmd|g" \
-        -e "s|\${image_tag}|25.11.1-ubuntu24.04|g" \
+        -e "s|\${image_tag}|26.05.6-ubuntu24.04|g" \
         -e "s|\${ssh_key}|ssh-ed25519 AAAAC3test test@example.com|g" \
         -e "s|\${mgmt_instance_type}|${MGMT_INSTANCE_TYPE}|g" \
         -e "s|\${accel_instance_type}|${HELM_ACCEL_INSTANCE_TYPE}|g" \
