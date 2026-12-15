@@ -211,6 +211,36 @@ check_command() {
 }
 
 ###########################
+## IAM Name Resolution ####
+###########################
+
+# resolve_iam_names <eks_cluster_name>
+# Derives cluster-scoped IAM role and policy names so multiple Slinky
+# deployments in one account (IAM is global) do not share or delete each
+# other's roles. Names are <base>_<cluster>, restricted to IAM-safe
+# characters and truncated to 64 characters.
+# Sets LB_CONTROLLER_IAM_ROLE_NAME, LB_CONTROLLER_IAM_POLICY_NAME and
+# EBS_CSI_IAM_ROLE_NAME.
+# Returns 1 if the cluster name is empty.
+resolve_iam_names() {
+    local cluster_name="$1"
+
+    if [[ -z "${cluster_name}" ]]; then
+        echo "Error: resolve_iam_names requires an EKS cluster name" >&2
+        return 1
+    fi
+
+    local suffix
+    suffix=$(printf '%s' "${cluster_name}" | tr -c 'A-Za-z0-9+=,.@_-' '-')
+
+    LB_CONTROLLER_IAM_ROLE_NAME=$(printf '%.64s' "AmazonEKS_LB_Controller_Role_${suffix}")
+    LB_CONTROLLER_IAM_POLICY_NAME=$(printf '%.64s' "AWSLoadBalancerControllerIAMPolicy_${suffix}")
+    EBS_CSI_IAM_ROLE_NAME=$(printf '%.64s' "AmazonEKS_EBS_CSI_DriverRole_${suffix}")
+    export LB_CONTROLLER_IAM_ROLE_NAME LB_CONTROLLER_IAM_POLICY_NAME EBS_CSI_IAM_ROLE_NAME
+    return 0
+}
+
+###########################
 ## AZ Validation ##########
 ###########################
 

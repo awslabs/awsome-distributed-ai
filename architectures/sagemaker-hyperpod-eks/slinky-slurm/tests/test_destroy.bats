@@ -95,22 +95,14 @@ load 'helpers/setup'
 ## IAM role/policy names ##
 ###########################
 
-@test "destroy.sh: defines LB_CONTROLLER_IAM_ROLE_NAME" {
-    run grep 'LB_CONTROLLER_IAM_ROLE_NAME=' "${PROJECT_DIR}/destroy.sh"
-    assert_success
-    assert_output --partial 'AmazonEKS_LB_Controller_Role_slinky'
+@test "destroy.sh: does not hardcode account-global IAM names" {
+    run grep -E '^(LB_CONTROLLER_IAM_ROLE_NAME|LB_CONTROLLER_IAM_POLICY_NAME|EBS_CSI_IAM_ROLE_NAME)=' "${PROJECT_DIR}/destroy.sh"
+    assert_failure
 }
 
-@test "destroy.sh: defines LB_CONTROLLER_IAM_POLICY_NAME" {
-    run grep 'LB_CONTROLLER_IAM_POLICY_NAME=' "${PROJECT_DIR}/destroy.sh"
+@test "destroy.sh: derives IAM names from EKS_CLUSTER_NAME" {
+    run grep 'resolve_iam_names "${EKS_CLUSTER_NAME}"' "${PROJECT_DIR}/destroy.sh"
     assert_success
-    assert_output --partial 'AWSLoadBalancerControllerIAMPolicy_slinky'
-}
-
-@test "destroy.sh: defines EBS_CSI_IAM_ROLE_NAME" {
-    run grep 'EBS_CSI_IAM_ROLE_NAME=' "${PROJECT_DIR}/destroy.sh"
-    assert_success
-    assert_output --partial 'AmazonEKS_EBS_CSI_DriverRole_slinky'
 }
 
 @test "destroy.sh: EBS CSI uninstall comes before LB Controller" {

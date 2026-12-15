@@ -885,3 +885,38 @@ load 'helpers/setup'
     run grep 'Cannot create or update' "${PROJECT_DIR}/deploy.sh"
     assert_success
 }
+
+###########################
+## resolve_iam_names ######
+###########################
+
+@test "resolve_iam_names: suffixes all names with the cluster name" {
+    resolve_iam_names "slinky-eks-cluster"
+    [[ "${LB_CONTROLLER_IAM_ROLE_NAME}" == "AmazonEKS_LB_Controller_Role_slinky-eks-cluster" ]]
+    [[ "${LB_CONTROLLER_IAM_POLICY_NAME}" == "AWSLoadBalancerControllerIAMPolicy_slinky-eks-cluster" ]]
+    [[ "${EBS_CSI_IAM_ROLE_NAME}" == "AmazonEKS_EBS_CSI_DriverRole_slinky-eks-cluster" ]]
+}
+
+@test "resolve_iam_names: different clusters get different names" {
+    resolve_iam_names "cluster-a"
+    local a="${EBS_CSI_IAM_ROLE_NAME}"
+    resolve_iam_names "cluster-b"
+    [[ "${a}" != "${EBS_CSI_IAM_ROLE_NAME}" ]]
+}
+
+@test "resolve_iam_names: truncates names to the 64-character IAM limit" {
+    resolve_iam_names "a-very-long-eks-cluster-name-that-exceeds-the-iam-limit-by-a-lot"
+    [[ ${#LB_CONTROLLER_IAM_ROLE_NAME} -le 64 ]]
+    [[ ${#LB_CONTROLLER_IAM_POLICY_NAME} -le 64 ]]
+    [[ ${#EBS_CSI_IAM_ROLE_NAME} -le 64 ]]
+}
+
+@test "resolve_iam_names: replaces characters IAM does not allow" {
+    resolve_iam_names "my cluster/name"
+    [[ "${EBS_CSI_IAM_ROLE_NAME}" == "AmazonEKS_EBS_CSI_DriverRole_my-cluster-name" ]]
+}
+
+@test "resolve_iam_names: fails on empty cluster name" {
+    run resolve_iam_names ""
+    assert_failure
+}

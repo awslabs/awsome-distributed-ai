@@ -154,9 +154,9 @@ done
 
 Uses **Pod Identity** (not IRSA/eksctl) for IAM:
 
-1. Creates IAM policy `AWSLoadBalancerControllerIAMPolicy_slinky` (from
+1. Creates IAM policy `AWSLoadBalancerControllerIAMPolicy_<EKS_CLUSTER_NAME>` (from
    upstream v2.11.0 policy JSON)
-2. Creates IAM role `AmazonEKS_LB_Controller_Role_slinky` with
+2. Creates IAM role `AmazonEKS_LB_Controller_Role_<EKS_CLUSTER_NAME>` with
    `pods.eks.amazonaws.com` trust policy
 3. Attaches the policy to the role
 4. Creates a Pod Identity association for the

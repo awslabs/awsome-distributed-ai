@@ -23,10 +23,15 @@ MARIADB_OPERATOR_VERSION="25.10.4"
 CERT_MANAGER_VERSION="1.19.2"
 LB_CONTROLLER_CHART_VERSION="1.11.0"
 LB_CONTROLLER_POLICY_URL="https://raw.githubusercontent.com/kubernetes-sigs/aws-load-balancer-controller/v2.11.0/docs/install/iam_policy.json"
-LB_CONTROLLER_IAM_ROLE_NAME="AmazonEKS_LB_Controller_Role_slinky"
-LB_CONTROLLER_IAM_POLICY_NAME="AWSLoadBalancerControllerIAMPolicy_slinky"
-EBS_CSI_IAM_ROLE_NAME="AmazonEKS_EBS_CSI_DriverRole_slinky"
+# LB_CONTROLLER_IAM_ROLE_NAME, LB_CONTROLLER_IAM_POLICY_NAME and
+# EBS_CSI_IAM_ROLE_NAME are derived from EKS_CLUSTER_NAME by resolve_iam_names.
 EBS_CSI_INLINE_POLICY_NAME="SageMakerHyperPodVolumeAccess"
+
+###########################
+## Source Helper Library ###
+###########################
+
+source "${SCRIPT_DIR}/lib/deploy_helpers.sh"
 
 ###########################
 ###### Usage Function #####
@@ -187,6 +192,7 @@ if [[ -z "${VPC_ID:-}" ]]; then
 fi
 
 AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+resolve_iam_names "${EKS_CLUSTER_NAME}"
 
 ###########################
 ## Install cert-manager ###

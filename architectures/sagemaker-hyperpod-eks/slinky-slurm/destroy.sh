@@ -13,10 +13,15 @@ INFRA=""
 STACK_NAME="hp-eks-slinky-stack"
 CODEBUILD_STACK_NAME="slurmd-codebuild-stack"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-LB_CONTROLLER_IAM_ROLE_NAME="AmazonEKS_LB_Controller_Role_slinky"
-LB_CONTROLLER_IAM_POLICY_NAME="AWSLoadBalancerControllerIAMPolicy_slinky"
-EBS_CSI_IAM_ROLE_NAME="AmazonEKS_EBS_CSI_DriverRole_slinky"
+# LB_CONTROLLER_IAM_ROLE_NAME, LB_CONTROLLER_IAM_POLICY_NAME and
+# EBS_CSI_IAM_ROLE_NAME are derived from EKS_CLUSTER_NAME by resolve_iam_names.
 EBS_CSI_INLINE_POLICY_NAME="SageMakerHyperPodVolumeAccess"
+
+###########################
+## Source Helper Library ###
+###########################
+
+source "${SCRIPT_DIR}/lib/deploy_helpers.sh"
 
 ###########################
 ###### Usage Function #####
@@ -121,6 +126,16 @@ AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text 2>/de
     echo "  Proceeding with Kubernetes-only teardown..."
     AWS_ACCOUNT_ID=""
 }
+
+# IAM names are cluster-scoped; without the cluster name they cannot be
+# derived, so IAM cleanup is skipped (same as when AWS_ACCOUNT_ID is unknown).
+if [[ -n "${EKS_CLUSTER_NAME:-}" ]]; then
+    resolve_iam_names "${EKS_CLUSTER_NAME}"
+elif [[ -n "${AWS_ACCOUNT_ID}" ]]; then
+    echo "WARNING: EKS_CLUSTER_NAME not set — cluster-scoped IAM role and policy"
+    echo "  names cannot be derived. IAM resources will NOT be cleaned up."
+    AWS_ACCOUNT_ID=""
+fi
 
 ###########################
 ## Uninstall Slurm ########
@@ -234,7 +249,9 @@ fi
 kubectl delete storageclass gp3 2>/dev/null || echo "  gp3 StorageClass not found."
 
 # Delete IAM role and policies
-if aws iam get-role --role-name "${EBS_CSI_IAM_ROLE_NAME}" &>/dev/null; then
+if [[ -z "${AWS_ACCOUNT_ID}" ]]; then
+    echo "  WARNING: Skipping EBS CSI IAM cleanup — IAM names not available."
+elif aws iam get-role --role-name "${EBS_CSI_IAM_ROLE_NAME}" &>/dev/null; then
     echo "  Detaching policies from ${EBS_CSI_IAM_ROLE_NAME}..."
     aws iam detach-role-policy \
         --role-name "${EBS_CSI_IAM_ROLE_NAME}" \

@@ -114,13 +114,13 @@ bats --verbose-run tests/test_deploy.bats
 
 Test structure:
 
-- `tests/test_deploy.bats` — 80 unit tests for `deploy.sh` and `lib/deploy_helpers.sh`
+- `tests/test_deploy.bats` — 85 unit tests for `deploy.sh` and `lib/deploy_helpers.sh`
 - `tests/test_setup.bats` — 19 unit tests for `setup.sh` argument parsing, profile
   resolution, and template substitution
-- `tests/test_install.bats` — 51 unit tests for `install.sh` argument parsing, version
+- `tests/test_install.bats` — 50 unit tests for `install.sh` argument parsing, version
   constants, install order, skip flags, existing cluster support, `helm upgrade --install`,
   IAM idempotency, `env_vars.sh` dependency validation, and EBS CSI/gp3 phases
-- `tests/test_destroy.bats` — 20 unit tests for `destroy.sh` argument parsing, teardown
+- `tests/test_destroy.bats` — 19 unit tests for `destroy.sh` argument parsing, teardown
   order, IAM cleanup, EKS_CLUSTER_NAME warnings, and CodeBuild TF destroy
 - `tests/fixtures/` — Independent copies of `params.json`, `custom.tfvars`, and
   `slurm-values.yaml.template` for test isolation

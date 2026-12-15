@@ -67,9 +67,26 @@ only forward (see `dlc-slurmd.Dockerfile`).
       `partition.enabled: true`, no `extraSshdConfig`, `GresTypes`
 - [x] 12. `bats tests/` all pass; `bash -n` on scripts; markdownlint
 
-### End-to-end validation (ml.g5.8xlarge, 4 nodes, us-west-2)
+### Cluster-scoped IAM names (added during e2e prep)
 
-- [ ] 13. `deploy.sh --infra cfn` on Kubernetes 1.35
+- [x] 12a. `lib/deploy_helpers.sh`: add `resolve_iam_names <eks_cluster_name>`
+      deriving `AmazonEKS_LB_Controller_Role_<cluster>`,
+      `AWSLoadBalancerControllerIAMPolicy_<cluster>` and
+      `AmazonEKS_EBS_CSI_DriverRole_<cluster>` (IAM-safe chars, ≤64 chars)
+- [x] 12b. `install.sh` / `destroy.sh`: source helpers and use the derived
+      names; `destroy.sh` skips IAM cleanup when `EKS_CLUSTER_NAME` is unset
+- [x] 12c. bats: unit tests for `resolve_iam_names`, assert no hardcoded names
+
+Rationale: the test account (`compute-sa-team`) already has in-use
+`*_slinky` roles from another Slinky deployment in us-east-1. IAM is global,
+so the fixed names meant `install.sh` silently reused another cluster's role
+(whose inline policy is scoped to that cluster's region and EKS ARN, so EBS
+attach would fail) and `destroy.sh` would have deleted it.
+
+### End-to-end validation (Terraform, ap-southeast-3, 1x ml.g5.16xlarge in apse3-az3)
+
+- [ ] 13. `deploy.sh --infra tf --region ap-southeast-3 --az-id apse3-az3
+      --instance-type ml.g5.16xlarge --instance-count 1`
 - [ ] 14. `install.sh` (CodeBuild image build + Helm installs)
 - [ ] 15. Validate: pods healthy, `sinfo`, versions, GRES, sacct TRES, SSH,
       FSx mount, `srun nvidia-smi`, FSDP sbatch

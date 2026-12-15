@@ -45,8 +45,9 @@ load 'helpers/setup'
     # fail before reaching any kubectl/helm calls because the values file
     # doesn't exist.
     local temp_project="${TEST_TEMP_DIR}/project"
-    mkdir -p "${temp_project}"
+    mkdir -p "${temp_project}/lib"
     cp "${PROJECT_DIR}/install.sh" "${temp_project}/"
+    cp "${PROJECT_DIR}/lib/deploy_helpers.sh" "${temp_project}/lib/"
 
     run bash "${temp_project}/install.sh" --skip-setup
     assert_failure
@@ -103,22 +104,14 @@ load 'helpers/setup'
     assert_output 'SLURM_CHART_VERSION="1.3.0"'
 }
 
-@test "install.sh: defines LB_CONTROLLER_IAM_ROLE_NAME" {
-    run grep 'LB_CONTROLLER_IAM_ROLE_NAME=' "${PROJECT_DIR}/install.sh"
-    assert_success
-    assert_output --partial 'AmazonEKS_LB_Controller_Role_slinky'
+@test "install.sh: does not hardcode account-global IAM names" {
+    run grep -E '^(LB_CONTROLLER_IAM_ROLE_NAME|LB_CONTROLLER_IAM_POLICY_NAME|EBS_CSI_IAM_ROLE_NAME)=' "${PROJECT_DIR}/install.sh"
+    assert_failure
 }
 
-@test "install.sh: defines LB_CONTROLLER_IAM_POLICY_NAME" {
-    run grep 'LB_CONTROLLER_IAM_POLICY_NAME=' "${PROJECT_DIR}/install.sh"
+@test "install.sh: derives IAM names from EKS_CLUSTER_NAME" {
+    run grep 'resolve_iam_names "${EKS_CLUSTER_NAME}"' "${PROJECT_DIR}/install.sh"
     assert_success
-    assert_output --partial 'AWSLoadBalancerControllerIAMPolicy_slinky'
-}
-
-@test "install.sh: defines EBS_CSI_IAM_ROLE_NAME" {
-    run grep 'EBS_CSI_IAM_ROLE_NAME=' "${PROJECT_DIR}/install.sh"
-    assert_success
-    assert_output --partial 'AmazonEKS_EBS_CSI_DriverRole_slinky'
 }
 
 @test "install.sh: defines EBS_CSI_INLINE_POLICY_NAME" {
