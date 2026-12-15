@@ -67,7 +67,7 @@ Resources:
   CodeBuildRole:
     Type: AWS::IAM::Role
     Properties:
-      RoleName: !Sub "${RepositoryName}-codebuild-role"
+      RoleName: !Sub "${RepositoryName}-codebuild-role-${AWS::Region}"
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:

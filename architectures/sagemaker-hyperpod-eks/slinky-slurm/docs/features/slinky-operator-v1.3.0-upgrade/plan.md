@@ -83,12 +83,27 @@ so the fixed names meant `install.sh` silently reused another cluster's role
 (whose inline policy is scoped to that cluster's region and EKS ARN, so EBS
 attach would fail) and `destroy.sh` would have deleted it.
 
-### End-to-end validation (Terraform, ap-southeast-3, 1x ml.g5.16xlarge in apse3-az3)
+- [x] 12d. `codebuild.tf` / `codebuild-stack.yaml`: CodeBuild IAM role is
+      `<repo>-codebuild-role-<region>` (a `dlc-slurmd-codebuild-role` from a
+      us-east-1 deployment already existed, so a second region failed with
+      `EntityAlreadyExists`)
 
-- [ ] 13. `deploy.sh --infra tf --region ap-southeast-3 --az-id apse3-az3
-      --instance-type ml.g5.16xlarge --instance-count 1`
+### End-to-end validation (Terraform, ap-northeast-1, 2x ml.g5.8xlarge in apne1-az1)
+
+First attempt in ap-southeast-3 stopped at `terraform plan` (nothing created):
+the shared `hyperpod-eks-tf` module builds the Grafana provider URL from a
+workspace endpoint that is null in regions without Amazon Managed Grafana.
+Fixing that is a shared-module change and out of scope; test moved to a
+Grafana-supported region. 2 GPU nodes are needed to exercise multi-node
+`srun`/NCCL over EFA (`ml.g5.8xlarge` is the smallest g5 with EFA).
+
+- [ ] 13. `deploy.sh --infra tf --region ap-northeast-1 --az-id apne1-az1
+      --instance-type ml.g5.8xlarge --instance-count 2`
 - [ ] 14. `install.sh` (CodeBuild image build + Helm installs)
-- [ ] 15. Validate: pods healthy, `sinfo`, versions, GRES, sacct TRES, SSH,
+- [ ] 15. Validate EFA on the rebuilt image: `vpc.amazonaws.com/efa` allocated to
+      slurmd pods, `fi_info -p efa` in a slurmd pod, and the multi-node NCCL log
+      shows the OFI plugin with the `efa` provider (not `NET/Socket`)
+- [ ] 15a. Validate: pods healthy, `sinfo`, versions, GRES, sacct TRES, SSH,
       FSx mount, `srun nvidia-smi`, FSDP sbatch
 - [ ] 16. `destroy.sh`; write `shipped.md`
 

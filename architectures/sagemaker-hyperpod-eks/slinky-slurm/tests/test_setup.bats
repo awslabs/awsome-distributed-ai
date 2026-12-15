@@ -184,3 +184,17 @@ load 'helpers/setup'
     run grep -c 'tag: \*slurmImageTag' "${FIXTURE_DIR}/slurm-values.yaml.template"
     assert_output '4'
 }
+
+###########################
+## CodeBuild IAM role   ###
+###########################
+
+@test "codebuild.tf: IAM role name is region-scoped" {
+    run grep 'name = "${var.repository_name}-codebuild-role-${data.aws_region.current.region}"' "${PROJECT_DIR}/codebuild.tf"
+    assert_success
+}
+
+@test "codebuild-stack.yaml: IAM role name is region-scoped" {
+    run grep 'RoleName: !Sub "${RepositoryName}-codebuild-role-${AWS::Region}"' "${PROJECT_DIR}/codebuild-stack.yaml"
+    assert_success
+}

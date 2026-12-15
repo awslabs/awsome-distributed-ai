@@ -115,7 +115,7 @@ bats --verbose-run tests/test_deploy.bats
 Test structure:
 
 - `tests/test_deploy.bats` — 85 unit tests for `deploy.sh` and `lib/deploy_helpers.sh`
-- `tests/test_setup.bats` — 19 unit tests for `setup.sh` argument parsing, profile
+- `tests/test_setup.bats` — 21 unit tests for `setup.sh` argument parsing, profile
   resolution, and template substitution
 - `tests/test_install.bats` — 50 unit tests for `install.sh` argument parsing, version
   constants, install order, skip flags, existing cluster support, `helm upgrade --install`,
