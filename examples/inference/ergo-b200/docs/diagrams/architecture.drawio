@@ -1,0 +1,84 @@
+<mxfile host="localhost">
+  <diagram id="kcrkc2z9-amq2" name="Page-1">
+    <mxGraphModel dx="1072" dy="684" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="827" pageHeight="1169" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="client" parent="1" style="rounded=1;fillColor=#ffffff;strokeColor=#1b3d1f;strokeWidth=2;fontSize=14;whiteSpace=wrap;html=1;" value="Client&lt;br&gt;(OpenAI API)" vertex="1">
+          <mxGeometry height="60" width="110" x="20" y="250" as="geometry" />
+        </mxCell>
+        <mxCell id="router" parent="1" style="rounded=1;fillColor=#a5d6a7;strokeColor=#1b5e20;strokeWidth=2;fontSize=14;whiteSpace=wrap;html=1;" value="&lt;b&gt;ergo-b200-router&lt;/b&gt;&lt;br&gt;sgl-router :30080&lt;br&gt;finds engines by label" vertex="1">
+          <mxGeometry height="80" width="150" x="170" y="240" as="geometry" />
+        </mxCell>
+        <mxCell id="api" parent="1" style="rounded=0;fillColor=#ffffff;strokeColor=#555555;dashed=1;fontSize=12;whiteSpace=wrap;html=1;" value="Kubernetes API&lt;br&gt;(pods with app=ergo-b200,&lt;br&gt;component=prefill | decode)" vertex="1">
+          <mxGeometry height="70" width="170" x="160" y="420" as="geometry" />
+        </mxCell>
+        <mxCell id="n1" parent="1" style="rounded=1;arcSize=6;fillColor=#f1f8f2;strokeColor=#2e7d32;strokeWidth=2;verticalAlign=top;fontSize=15;fontStyle=1;fontColor=#1b3d1f;whiteSpace=wrap;html=1;" value="Node 1 (8 x B200, 8 EFA)" vertex="1">
+          <mxGeometry height="150" width="390" x="380" y="30" as="geometry" />
+        </mxCell>
+        <mxCell id="p1" parent="n1" style="rounded=1;fillColor=#c8e6c9;strokeColor=#1b5e20;strokeWidth=2;fontSize=14;fontColor=#0f2b12;whiteSpace=wrap;html=1;" value="&lt;b&gt;ergo-b200-prefill&lt;/b&gt; (TP 8)&lt;br&gt;:30000 HTTP, :8998 bootstrap" vertex="1">
+          <mxGeometry height="60" width="210" x="20" y="40" as="geometry" />
+        </mxCell>
+        <mxCell id="s1" parent="n1" style="rounded=1;fillColor=#ffffff;strokeColor=#2e7d32;strokeWidth=1;dashed=1;fontSize=13;fontColor=#1b3d1f;whiteSpace=wrap;html=1;" value="model stager&lt;br&gt;S3 to NVMe" vertex="1">
+          <mxGeometry height="50" width="95" x="280" y="45" as="geometry" />
+        </mxCell>
+        <mxCell id="n2" parent="1" style="rounded=1;arcSize=6;fillColor=#f1f8f2;strokeColor=#2e7d32;strokeWidth=2;verticalAlign=top;fontSize=15;fontStyle=1;fontColor=#1b3d1f;whiteSpace=wrap;html=1;" value="Node 2" vertex="1">
+          <mxGeometry height="130" width="390" x="380" y="230" as="geometry" />
+        </mxCell>
+        <mxCell id="d1" parent="n2" style="rounded=1;fillColor=#c8e6c9;strokeColor=#1b5e20;strokeWidth=2;fontSize=14;fontColor=#0f2b12;whiteSpace=wrap;html=1;" value="&lt;b&gt;ergo-b200-decode&lt;/b&gt; (TP 8)&lt;br&gt;:30000 HTTP" vertex="1">
+          <mxGeometry height="60" width="210" x="20" y="40" as="geometry" />
+        </mxCell>
+        <mxCell id="s2" parent="n2" style="rounded=1;fillColor=#ffffff;strokeColor=#2e7d32;strokeWidth=1;dashed=1;fontSize=13;fontColor=#1b3d1f;whiteSpace=wrap;html=1;" value="model stager" vertex="1">
+          <mxGeometry height="50" width="95" x="280" y="45" as="geometry" />
+        </mxCell>
+        <mxCell id="n3" parent="1" style="rounded=1;arcSize=6;fillColor=#f1f8f2;strokeColor=#2e7d32;strokeWidth=2;verticalAlign=top;fontSize=15;fontStyle=1;fontColor=#1b3d1f;whiteSpace=wrap;html=1;" value="Node N" vertex="1">
+          <mxGeometry height="130" width="390" x="380" y="410" as="geometry" />
+        </mxCell>
+        <mxCell id="d2" parent="n3" style="rounded=1;fillColor=#c8e6c9;strokeColor=#1b5e20;strokeWidth=2;fontSize=14;fontColor=#0f2b12;whiteSpace=wrap;html=1;" value="&lt;b&gt;ergo-b200-decode&lt;/b&gt; (TP 8)&lt;br&gt;:30000 HTTP" vertex="1">
+          <mxGeometry height="60" width="210" x="20" y="40" as="geometry" />
+        </mxCell>
+        <mxCell id="s3" parent="n3" style="rounded=1;fillColor=#ffffff;strokeColor=#2e7d32;strokeWidth=1;dashed=1;fontSize=13;fontColor=#1b3d1f;whiteSpace=wrap;html=1;" value="model stager" vertex="1">
+          <mxGeometry height="50" width="95" x="280" y="45" as="geometry" />
+        </mxCell>
+        <mxCell id="e1" edge="1" parent="1" source="client" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#1b3d1f;endArrow=block;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.5;html=1;" target="router" value="request">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e2" edge="1" parent="1" source="router" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#1b3d1f;endArrow=block;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=0;entryX=0;entryY=0.5;html=1;" target="p1" value="1. prefill">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="245" y="100" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e3" edge="1" parent="1" source="router" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#1b3d1f;endArrow=block;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;html=1;entryX=0;entryY=0.16667;entryDx=0;entryDy=0;" target="d1" value="2. decode">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e3b" edge="1" parent="1" source="router" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#1b3d1f;endArrow=block;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.8;entryX=0;entryY=0.5;html=1;" target="d2">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="350" y="304" />
+              <mxPoint x="350" y="480" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e4" edge="1" parent="1" source="p1" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=5;strokeColor=#2e7d32;dashed=1;dashPattern=8 4;endArrow=block;endSize=8;fontSize=13;fontStyle=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;html=1;" target="d1" value="KV cache&lt;br&gt;NIXL over EFA">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e5" edge="1" parent="1" source="p1" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=5;strokeColor=#2e7d32;dashed=1;dashPattern=8 4;endArrow=block;endSize=8;fontSize=13;fontStyle=1;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=1;entryY=0.5;html=1;" target="d2">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="635" y="100" />
+              <mxPoint x="635" y="480" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e6" edge="1" parent="1" source="router" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=1.5;strokeColor=#555555;dashed=1;dashPattern=2 3;endArrow=open;fontSize=12;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;html=1;" target="api" value="watch">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="leg" parent="1" style="text;align=left;verticalAlign=top;fontSize=12;whiteSpace=wrap;html=1;" value="&lt;b&gt;Lines&lt;/b&gt;&lt;br&gt;solid, medium: HTTP on the pod network&lt;br&gt;dashed, thick: KV cache over EFA, GPU to GPU&lt;br&gt;dotted, thin: control (pod discovery)" vertex="1">
+          <mxGeometry height="75" width="330" x="20" y="515" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

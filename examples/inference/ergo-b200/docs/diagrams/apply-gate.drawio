@@ -1,0 +1,65 @@
+<mxfile host="app.diagrams.net"><diagram id="2fzgfgg4-bb2w" name="apply">
+    <mxGraphModel dx="1072" dy="684" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="827" pageHeight="1169" math="0" shadow="0">
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+        <mxCell id="b0" parent="1" style="text;fontSize=13;fontStyle=1;fontColor=#1b3d1f;whiteSpace=wrap;html=1;" value="Nothing changed yet" vertex="1">
+          <mxGeometry height="25" width="200" x="20" y="20" as="geometry"/>
+        </mxCell>
+        <mxCell id="s1" parent="1" style="rounded=1;fillColor=#c8e6c9;strokeColor=#1b5e20;strokeWidth=2;fontSize=13;fontColor=#0f2b12;whiteSpace=wrap;html=1;" value="1. render + character check" vertex="1">
+          <mxGeometry height="40" width="230" x="20" y="45" as="geometry"/>
+        </mxCell>
+        <mxCell id="g1" parent="1" style="rhombus;fillColor=#ffffff;strokeColor=#1b5e20;strokeWidth=2;fontSize=12;fontColor=#0f2b12;whiteSpace=wrap;html=1;" value="empty target nodes&lt;br&gt;could hold the engines?" vertex="1">
+          <mxGeometry height="80" width="200" x="35" y="105" as="geometry"/>
+        </mxCell>
+        <mxCell id="x1" parent="1" style="rounded=0;fillColor=#ffffff;strokeColor=#1b3d1f;strokeWidth=3;dashed=1;dashPattern=3 3;fontSize=12;fontColor=#1b3d1f;align=left;spacingLeft=6;whiteSpace=wrap;html=1;" value="stop: &quot;nothing was changed&quot;" vertex="1">
+          <mxGeometry height="45" width="230" x="300" y="122" as="geometry"/>
+        </mxCell>
+        <mxCell id="s2" parent="1" style="rounded=1;fillColor=#c8e6c9;strokeColor=#1b5e20;strokeWidth=2;fontSize=13;fontColor=#0f2b12;whiteSpace=wrap;html=1;" value="2. save the running manifests" vertex="1">
+          <mxGeometry height="40" width="230" x="20" y="205" as="geometry"/>
+        </mxCell>
+        <mxCell id="s3" parent="1" style="rounded=1;fillColor=#c8e6c9;strokeColor=#1b5e20;strokeWidth=2;fontSize=13;fontColor=#0f2b12;whiteSpace=wrap;html=1;" value="3. server-side dry run" vertex="1">
+          <mxGeometry height="40" width="230" x="20" y="262" as="geometry"/>
+        </mxCell>
+        <mxCell id="b1" parent="1" style="text;fontSize=13;fontStyle=1;fontColor=#1b3d1f;whiteSpace=wrap;html=1;" value="Old engines removed from here on" vertex="1">
+          <mxGeometry height="25" width="260" x="150" y="308" as="geometry"/>
+        </mxCell>
+        <mxCell id="s4" parent="1" style="rounded=1;fillColor=#c8e6c9;strokeColor=#1b5e20;strokeWidth=2;fontSize=13;fontColor=#0f2b12;whiteSpace=wrap;html=1;" value="4. delete other roles / other TP size,&lt;br&gt;apply the new manifests" vertex="1">
+          <mxGeometry height="50" width="230" x="20" y="338" as="geometry"/>
+        </mxCell>
+        <mxCell id="g2" parent="1" style="rhombus;fillColor=#ffffff;strokeColor=#1b5e20;strokeWidth=2;fontSize=12;fontColor=#0f2b12;whiteSpace=wrap;html=1;" value="every new pod placed by the&lt;br&gt;scheduler within 120 s,&lt;br&gt;none terminated?" vertex="1">
+          <mxGeometry height="105" width="230" x="20" y="405" as="geometry"/>
+        </mxCell>
+        <mxCell id="x2" parent="1" style="rounded=0;fillColor=#ffffff;strokeColor=#1b3d1f;strokeWidth=3;dashed=1;dashPattern=3 3;fontSize=12;fontColor=#1b3d1f;align=left;spacingLeft=6;whiteSpace=wrap;html=1;" value="stop: the scheduler's own reason, the saved file,&lt;br&gt;and how to go back (kubectl apply -f file) or give up" vertex="1">
+          <mxGeometry height="50" width="340" x="20" y="530" as="geometry"/>
+        </mxCell>
+        <mxCell id="ok" parent="1" style="rounded=1;fillColor=#a5d6a7;strokeColor=#1b5e20;strokeWidth=3;fontSize=12;whiteSpace=wrap;html=1;" value="done: rollout and ./4.measure.sh smoke&lt;br&gt;show Ready and served traffic" vertex="1">
+          <mxGeometry height="55" width="240" x="320" y="430" as="geometry"/>
+        </mxCell>
+        <mxCell id="c1" edge="1" parent="1" source="s1" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#1b3d1f;endArrow=block;exitX=0.5;exitY=1;entryX=0.5;entryY=0;fontSize=12;labelBackgroundColor=#ffffff;html=1;" target="g1">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="c2" edge="1" parent="1" source="g1" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#1b3d1f;dashed=1;dashPattern=3 3;endArrow=block;exitX=1;exitY=0.5;fontSize=12;labelBackgroundColor=#ffffff;html=1;entryX=0;entryY=0.51111;entryDx=0;entryDy=0;" target="x1" value="no">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="c3" edge="1" parent="1" source="g1" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#1b3d1f;endArrow=block;exitX=0.5;exitY=1;entryX=0.5;entryY=0;fontSize=12;labelBackgroundColor=#ffffff;html=1;" target="s2" value="yes">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="c4" edge="1" parent="1" source="s2" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#1b3d1f;endArrow=block;exitX=0.5;exitY=1;entryX=0.5;entryY=0;fontSize=12;labelBackgroundColor=#ffffff;html=1;" target="s3">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="c5" edge="1" parent="1" source="s3" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#1b3d1f;endArrow=block;exitX=0.5;exitY=1;entryX=0.5;entryY=0;fontSize=12;labelBackgroundColor=#ffffff;html=1;" target="s4">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="c6" edge="1" parent="1" source="s4" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#1b3d1f;endArrow=block;exitX=0.5;exitY=1;entryX=0.5;entryY=0;fontSize=12;labelBackgroundColor=#ffffff;html=1;" target="g2">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="c7" edge="1" parent="1" source="g2" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#1b3d1f;dashed=1;dashPattern=3 3;endArrow=block;exitX=0.5;exitY=1;entryX=0.3;entryY=0;fontSize=12;labelBackgroundColor=#ffffff;html=1;" target="x2" value="no">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="c8" edge="1" parent="1" source="g2" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#1b3d1f;endArrow=block;exitX=1;exitY=0.5;entryX=0;entryY=0.5;fontSize=12;labelBackgroundColor=#ffffff;html=1;" target="ok" value="yes">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram></mxfile>

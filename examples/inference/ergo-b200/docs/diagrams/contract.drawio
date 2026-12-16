@@ -1,0 +1,58 @@
+<mxfile host="app.diagrams.net"><diagram id="2bztjbzn-3jzx" name="Page-1">
+    <mxGraphModel dx="1072" dy="684" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="827" pageHeight="1169" math="0" shadow="0">
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+        <mxCell id="env" value="&lt;b&gt;Settings&lt;/b&gt; (environment)&lt;br&gt;LAYOUT, replicas, TP_SIZE,&lt;br&gt;ENGINE_IMAGE, model,&lt;br&gt;NODE_NAMES, TOLERATIONS,&lt;br&gt;engine settings" style="rounded=1;strokeColor=#1b5e20;strokeWidth=2;fontSize=13;fontColor=#0f2b12;align=left;verticalAlign=top;spacingLeft=8;spacingTop=4;fillColor=#ffffff;whiteSpace=wrap;html=1;" vertex="1" parent="1"><mxGeometry x="20" y="40" width="190" height="110" as="geometry"/></mxCell>
+        <mxCell id="dep" parent="1" style="rounded=1;fillColor=#c8e6c9;strokeColor=#1b5e20;strokeWidth=2;fontSize=13;fontColor=#0f2b12;align=left;verticalAlign=top;spacingLeft=8;spacingTop=4;whiteSpace=wrap;html=1;" value="&lt;b&gt;3.deploy.sh&lt;/b&gt; (knows Kubernetes, not the engine)&lt;br&gt;- layout to roles and counts&lt;br&gt;- placement and resources&lt;br&gt;- checks every value is YAML-safe&lt;br&gt;- render, apply + scheduling gate" vertex="1">
+          <mxGeometry height="130" width="250" x="20" y="200" as="geometry"/>
+        </mxCell>
+        <mxCell id="e0" edge="1" parent="1" source="env" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#1b3d1f;endArrow=block;fontSize=12;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;html=1;entryX=0.38;entryY=0;entryDx=0;entryDy=0;" target="dep">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="eng" parent="1" style="rounded=1;arcSize=6;fillColor=#f1f8f2;strokeColor=#2e7d32;strokeWidth=2;verticalAlign=top;fontSize=14;fontStyle=1;fontColor=#1b3d1f;whiteSpace=wrap;html=1;" value="Engine template (engine.yaml)&lt;br&gt;&lt;font style=&quot;font-weight:normal&quot;&gt;builds the engine's argv inside the container&lt;/font&gt;" vertex="1">
+          <mxGeometry height="150" width="440" x="330" y="30" as="geometry"/>
+        </mxCell>
+        <mxCell id="sg" parent="eng" style="rounded=1;fillColor=#a5d6a7;strokeColor=#1b5e20;strokeWidth=3;fontSize=13;fontColor=#0f2b12;whiteSpace=wrap;html=1;" value="&lt;b&gt;SGLang&lt;/b&gt;&lt;br&gt;this example" vertex="1">
+          <mxGeometry height="55" width="190" x="20" y="75" as="geometry"/>
+        </mxCell>
+        <mxCell id="vl" parent="eng" style="rounded=1;fillColor=#ffffff;strokeColor=#2e7d32;strokeWidth=2;dashed=1;dashPattern=6 4;fontSize=13;fontColor=#1b3d1f;whiteSpace=wrap;html=1;" value="&lt;b&gt;vLLM&lt;/b&gt;&lt;br&gt;engines/vllm/engine.yaml" vertex="1">
+          <mxGeometry height="55" width="190" x="230" y="75" as="geometry"/>
+        </mxCell>
+        <mxCell id="rt" parent="1" style="rounded=1;arcSize=6;fillColor=#f1f8f2;strokeColor=#2e7d32;strokeWidth=2;verticalAlign=top;fontSize=14;fontStyle=1;fontColor=#1b3d1f;whiteSpace=wrap;html=1;" value="Router template (by layout)&lt;br&gt;&lt;font style=&quot;font-weight:normal&quot;&gt;finds engines by the labels below&lt;/font&gt;" vertex="1">
+          <mxGeometry height="150" width="440" x="330" y="200" as="geometry"/>
+        </mxCell>
+        <mxCell id="sr" parent="rt" style="rounded=1;fillColor=#a5d6a7;strokeColor=#1b5e20;strokeWidth=3;fontSize=13;fontColor=#0f2b12;whiteSpace=wrap;html=1;" value="&lt;b&gt;sgl-router&lt;/b&gt;&lt;br&gt;agg.yaml, pd.yaml" vertex="1">
+          <mxGeometry height="55" width="190" x="20" y="75" as="geometry"/>
+        </mxCell>
+        <mxCell id="ld" parent="rt" style="rounded=1;fillColor=#ffffff;strokeColor=#2e7d32;strokeWidth=2;dashed=1;dashPattern=6 4;fontSize=13;fontColor=#1b3d1f;whiteSpace=wrap;html=1;" value="&lt;b&gt;llm-d&lt;/b&gt;&lt;br&gt;EPP + InferencePool" vertex="1">
+          <mxGeometry height="55" width="190" x="230" y="75" as="geometry"/>
+        </mxCell>
+        <mxCell id="e1" edge="1" parent="1" source="dep" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#1b3d1f;endArrow=block;fontSize=12;labelBackgroundColor=#ffffff;exitX=1;exitY=0.3;entryX=0;entryY=0.5;html=1;" target="eng" value="neutral values +&lt;br&gt;tunables passed through">
+          <mxGeometry relative="1" x="-0.082" as="geometry">
+            <Array as="points">
+              <mxPoint x="300" y="239"/>
+              <mxPoint x="300" y="105"/>
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e2" edge="1" parent="1" source="dep" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#1b3d1f;endArrow=block;fontSize=12;labelBackgroundColor=#ffffff;exitX=1;exitY=0.7;html=1;entryX=0;entryY=0.60667;entryDx=0;entryDy=0;" target="rt">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="ct" parent="1" style="rounded=0;fillColor=#ffffff;strokeColor=#1b5e20;strokeWidth=3;fontSize=13;align=left;verticalAlign=top;spacingLeft=10;spacingTop=6;whiteSpace=wrap;html=1;" value="&lt;b&gt;The contract every engine template keeps&lt;/b&gt;&lt;br&gt;Deployment and Service ergo-b200-&amp;lt;role&amp;gt;, HTTP on port 30000, readiness on /ready&lt;br&gt;labels app=ergo-b200, component=&amp;lt;agg | prefill | decode&amp;gt;, llm-d.ai/role=&amp;lt;prefill-decode | prefill | decode&amp;gt;, tp-size&lt;br&gt;the GPUs and EFA devices of one engine come from one node" vertex="1">
+          <mxGeometry height="100" width="750" x="20" y="390" as="geometry"/>
+        </mxCell>
+        <mxCell id="e3" edge="1" parent="1" source="eng" style="edgeStyle=orthogonalEdgeStyle;strokeWidth=2;strokeColor=#1b5e20;dashed=1;endArrow=none;html=1;" target="ct">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="790" y="105"/>
+              <mxPoint x="790" y="440"/>
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="leg" parent="1" style="text;align=left;verticalAlign=top;fontSize=12;whiteSpace=wrap;html=1;" value="thick solid border: in this example&lt;br&gt;dashed border: plugs into the same slot later" vertex="1">
+          <mxGeometry height="45" width="360" x="20" y="510" as="geometry"/>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram></mxfile>

@@ -1,0 +1,37 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# Only with VERIFY_SELECTOR: lets the harness Job's ServiceAccount read pods and
+# exec into them in this namespace, for verify_transport.py's launch-plan
+# checks and EFA counter snapshots. The ramp itself needs no API access, so a
+# Job without VERIFY_SELECTOR runs without this Role.
+#
+# ../4.measure.sh applies it for a pd layout (no variables to render).
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ergo-harness
+  labels:
+    app: ergo-harness
+rules:
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["get", "list"]
+- apiGroups: [""]
+  resources: ["pods/exec"]
+  verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ergo-harness
+  labels:
+    app: ergo-harness
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ergo-harness
+subjects:
+- kind: ServiceAccount
+  name: ergo-harness

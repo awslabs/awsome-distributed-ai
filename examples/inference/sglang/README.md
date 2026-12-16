@@ -16,6 +16,8 @@ SPDX-License-Identifier: MIT-0
 | [`glm5.2-b300-tp2-dp4`](./glm5.2-b300-tp2-dp4) | 1× B300 (8 GPU) | 4× independent tp=2 engines behind an SGLang router (cache-aware LB, cluster-level dp=4) | `lmsysorg/sglang@sha256:bafcd0…` (the `dev-glm52-nvfp4` tag pinned by digest — GLM-5.2 NVFP4 support not yet in a tagged release) |
 | [`dsv41flash-pd-autodiscovery`](./dsv41flash-pd-autodiscovery) | 1–2× B200 (8 GPU); accepts B300 node labels, verified on B200 so far | DeepSeek-V4.1-Flash PD as one engine per pod (tp=2 each), prefill and decode scaled independently behind an SGLang router with Kubernetes service discovery. Two KV transports, measured equivalent: **pd-rdma** (default) — NIXL/LIBFABRIC on EFA, same node or across nodes; **pd-nvlink** — NIXL/UCX over CUDA IPC, same node only | Custom ECR build from the shared [`Dockerfile.efa`](./Dockerfile.efa) on `lmsysorg/sglang@sha256:e56358…` (the `dev-dsv41` tag pinned by digest — DeepSeek-V4.1 support not yet in a tagged release) |
 
+Amazon Ergo on one or more `p6-b200.48xlarge` nodes, aggregated or prefill/decode at any replica count behind one router, is in [`../ergo-b200`](../ergo-b200); it builds its engine image with the shared helpers below.
+
 For the kernel-level DeepEP-on-EFA dispatch/combine benchmarks (Slurm and EKS
 launchers, 1–32 nodes) see
 [`micro-benchmarks/expert-parallelism/deepep-benchmark`](../../../micro-benchmarks/expert-parallelism/deepep-benchmark).

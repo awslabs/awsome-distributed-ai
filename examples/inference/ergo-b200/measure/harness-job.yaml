@@ -1,0 +1,159 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# Run the open-loop client inside the cluster against the router of
+# ../3.deploy.sh, instead of from a workstation through `kubectl port-forward`. A port-forward
+# tunnels every request through the API server and one TCP stream, which caps
+# the offered rate and adds its own latency to TTFT; an in-cluster client
+# reaches the router's Service directly.
+#
+# The harness code comes from a ConfigMap made from this directory's Python
+# files, requirements and traffic shapes, so the Job runs exactly the scripts
+# in the checkout (../4.measure.sh makes it).
+#
+# ROUTER_URL is the only value that names the router: the same Job measures
+# sgl-router (http://<router-service>:30080) or llm-d (http://<gateway-service>:80).
+# Results land in /results; the pod stays alive for HOLD_S seconds afterwards
+# so that ../4.measure.sh can check them in the pod and copy them out.
+#
+# Rendered by ../4.measure.sh with envsubst over its own variable list.
+---
+# No permissions of its own: the ramp needs no Kubernetes API access. With
+# VERIFY_SELECTOR, harness-verify-rbac.yaml binds the pod read and exec that
+# verify_transport.py needs to this ServiceAccount.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ergo-harness
+  labels:
+    app: ergo-harness
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ${HARNESS_JOB_NAME}
+  labels:
+    app: ergo-harness
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app: ergo-harness
+    spec:
+      serviceAccountName: ergo-harness
+      restartPolicy: Never
+      # Next to the engines: the tokenizer of a private checkpoint is read from
+      # the staged model directory, and the client never crosses an AZ.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: node.kubernetes.io/instance-type
+                operator: In
+                values:
+                - ${INSTANCE_TYPE}
+                - ml.${INSTANCE_TYPE}
+              # NODE_NAME_EXPR: empty, or a kubernetes.io/hostname expression
+              # that keeps the pods on the nodes named in NODE_NAMES.
+              ${NODE_NAME_EXPR}
+      # TOLERATIONS: a YAML flow list, at least the nvidia.com/gpu taint.
+      tolerations: ${TOLERATIONS}
+      containers:
+      - name: harness
+        # Pinned by digest; the same Python base as the router image of
+        # ../../../use-cases/disaggregated-inference-prefill-decode.
+        image: python:3.12.12-slim-bookworm@sha256:593bd06efe90efa80dc4eee3948be7c0fde4134606dd40d8dd8dbcade98e669c
+        imagePullPolicy: IfNotPresent
+        env:
+        - name: ROUTER_URL
+          value: "${ROUTER_URL}"
+        # Tokenizer of the served model: a Hugging Face id (set its revision),
+        # or a directory under /models (the staged checkpoint; leave the
+        # revision empty and the results record "local").
+        - name: TOKENIZER_MODEL
+          value: "${TOKENIZER_MODEL}"
+        - name: TOKENIZER_REVISION
+          value: "${TOKENIZER_REVISION}"
+        # generate_agentic.py (shape A) or generate_long_context.py (shape B).
+        - name: GENERATOR
+          value: "${GENERATOR}"
+        # Arguments for ramp.py after --traffic/--url/--output, e.g.
+        # "--architecture disaggregated --instance-type p6-b200.48xlarge ...".
+        - name: RAMP_ARGS
+          value: "${RAMP_ARGS}"
+        # The node type the Job and the engines run on; recorded by
+        # verify_transport.py next to the RDMA byte deltas.
+        - name: INSTANCE_TYPE
+          value: "${INSTANCE_TYPE}"
+        # Run verify_transport.py --selector first when set (its label selector).
+        # The engines must be in the Job's namespace (POD_NAMESPACE), and
+        # harness-verify-rbac.yaml must be applied there.
+        - name: VERIFY_SELECTOR
+          value: "${VERIFY_SELECTOR}"
+        # Label of the hostNetwork EFA counter readers (efa-counter-reader.yaml);
+        # needed when the engines run on the pod network.
+        - name: COUNTER_SELECTOR
+          value: "${COUNTER_SELECTOR}"
+        # Extra verify_transport.py arguments, word-split; for vLLM engines
+        # "--engine vllm --served-model-name <name>". Empty for SGLang.
+        - name: VERIFY_ARGS
+          value: "${VERIFY_ARGS}"
+        # kubectl for verify_transport.py, refused unless its SHA-256 matches
+        # https://dl.k8s.io/release/v1.36.8/bin/linux/amd64/kubectl.sha256.
+        # kubectl is supported within one minor version of the API server, so
+        # the newest 1.36 patch serves clusters from 1.35 to 1.37.
+        - name: KUBECTL_VERSION
+          value: "v1.36.8"
+        - name: KUBECTL_SHA256
+          value: "ce77dd448bc306a1dee7b5913fa805b2dd1d6039340b8032b17be1b1c0c79f4d"
+        - name: HOLD_S
+          value: "3600"
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        command: ["/bin/bash", "-c"]
+        # in_cluster.py runs the steps and writes /results/harness.json. The pod
+        # then holds the results for HOLD_S seconds so they can be copied out,
+        # and ends with the driver's exit status.
+        args:
+        - |
+          set -euo pipefail
+          cp -r /harness-src /harness && cd /harness
+          python3 -m pip install --no-cache-dir -q -r requirements.txt
+          rc=0
+          python3 in_cluster.py --results /results || rc=$?
+          ls -l /results
+          echo "[harness] DONE rc=${rc}; results in /results for ${HOLD_S}s"
+          sleep "$HOLD_S"
+          exit "$rc"
+        resources:
+          requests:
+            cpu: "4"
+            memory: 8Gi
+          limits:
+            memory: 16Gi
+        volumeMounts:
+        - name: harness-src
+          mountPath: /harness-src
+          readOnly: true
+        - name: results
+          mountPath: /results
+        - name: models
+          mountPath: /models
+          readOnly: true
+      volumes:
+      - name: harness-src
+        configMap:
+          name: ergo-harness
+      - name: results
+        emptyDir: {}
+      # The node directory the weights are staged in; the traffic generator reads
+      # the tokenizer from the staged checkpoint (TOKENIZER_MODEL).
+      - name: models
+        hostPath:
+          path: ${NVME_HOST_PATH}/models
+          type: Directory

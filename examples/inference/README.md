@@ -13,6 +13,7 @@ Framework-centric inference engine examples, organized by serving engine.
 | [`sglang`](./sglang) | [`dsv4pro-b300-single-node`](./sglang/dsv4pro-b300-single-node) | DeepSeek V4 Pro unified (non-PD) serving on a single B300 node |
 | [`sglang`](./sglang) | [`glm5.2-b300-tp2-dp4`](./sglang/glm5.2-b300-tp2-dp4) | GLM-5.2 (NVFP4) as 4× independent tp=2 engines behind an SGLang router on a single B300 node |
 | [`sglang`](./sglang) | [`dsv41flash-pd-autodiscovery`](./sglang/dsv41flash-pd-autodiscovery) | DeepSeek-V4.1-Flash on B200 (accepts B300 node labels, verified on B200 so far): pod-per-engine prefill/decode disaggregation with independent scaling and router service discovery, over either NIXL/EFA RDMA or same-node NVLink |
+| [`sglang`](./sglang) | [`ergo-b200`](./ergo-b200) | Amazon Ergo on one or more p6-b200 nodes behind one router, aggregated or prefill/decode disaggregated at any replica count, with the engine and the router chosen by a setting and an in-cluster measurement with an end-to-end check |
 
 More engines (TRT-LLM, NIM, Ray Serve, …) are planned, including
 content to be merged from [`aws-samples/awsome-inference`](https://github.com/aws-samples/awsome-inference)
