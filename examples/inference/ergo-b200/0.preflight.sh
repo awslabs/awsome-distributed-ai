@@ -18,6 +18,7 @@
 # What it checks, against the current kubectl context and NAMESPACE (default
 # the context's namespace, else default):
 #   - the API server answers and you may create Deployments in the namespace
+#   - you may list nodes (cluster-scoped); a denial fails the check by name
 #   - at least one node of INSTANCE_TYPE is Ready and advertises GPUS GPUs
 #     and EFA_DEVICES EFA devices, which needs the NVIDIA device plugin, the
 #     EFA device plugin, and EFA interfaces attached when the instance was
@@ -62,7 +63,13 @@ else
 fi
 
 # One call for every node: name, type, allocatable GPUs and EFA devices, Ready.
-nodes="$(kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.labels.node\.kubernetes\.io/instance-type}{"\t"}{.status.allocatable.nvidia\.com/gpu}{"\t"}{.status.allocatable.vpc\.amazonaws\.com/efa}{"\t"}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}')"
+# Listing nodes is cluster-scoped, so a denial is reported as itself rather
+# than as a missing node type.
+listed=1
+nodes="$(kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.labels.node\.kubernetes\.io/instance-type}{"\t"}{.status.allocatable.nvidia\.com/gpu}{"\t"}{.status.allocatable.vpc\.amazonaws\.com/efa}{"\t"}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}')" || {
+    listed=0
+    fail "node: cannot list nodes (this check needs list on nodes, which is cluster-scoped; kubectl's error is above)"
+}
 matched=0
 qualified=0
 while IFS=$'\t' read -r name type gpu efa ready; do
@@ -79,9 +86,9 @@ while IFS=$'\t' read -r name type gpu efa ready; do
         for reason in "${short[@]}"; do warn "node ${name}: ${reason}"; done
     fi
 done <<<"${nodes}"
-if (( matched == 0 )); then
+if (( listed && matched == 0 )); then
     fail "node: no node of type ${INSTANCE_TYPE} (start one first; a DaemonSet does not make Karpenter launch a node)"
-elif (( qualified == 0 )); then
+elif (( listed && qualified == 0 )); then
     fail "node: none of the ${matched} nodes of type ${INSTANCE_TYPE} is Ready with ${GPUS} nvidia.com/gpu and ${EFA} vpc.amazonaws.com/efa (see the WARN lines)"
 fi
 

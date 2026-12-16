@@ -93,6 +93,16 @@ The cluster has to provide the pieces in the table. A cluster created from [`arc
 
 On your machine: `kubectl` for the cluster, the AWS CLI, `envsubst` (GNU gettext), and Docker for step 1. The commands below run from this directory.
 
+The steps need these Kubernetes permissions, where apply means get, create and patch. Everything except listing nodes is inside `NAMESPACE`, so a namespace administrator can run the example once a cluster administrator grants list on nodes. Steps 3 and 4 create Roles for the router and the harness, and Kubernetes lets a user create a Role only with permissions the user holds, so the user also needs get, list and watch on pods, Services and EndpointSlices, and create on `pods/exec`.
+
+| Step | Permissions |
+|---|---|
+| 0 | list on nodes (cluster-scoped); create on Deployments |
+| 2 | get and create on ServiceAccounts; apply and get on DaemonSets. The Pod Identity association before it is an AWS call (`eks:CreatePodIdentityAssociation`) |
+| 3 | apply and delete on Deployments and Services; apply on ServiceAccounts, Roles and RoleBindings; list on pods. list on nodes is optional: without it the capacity check before apply is skipped |
+| 4 | get on Services; get and watch on Deployments; list and get on pods; create and delete on ConfigMaps and Jobs; apply, delete and watch on DaemonSets; apply on ServiceAccounts, Roles and RoleBindings; get on `pods/log`; create on `pods/exec` |
+| 5 | delete on Deployments, Services, ServiceAccounts, Roles, RoleBindings, Jobs, ConfigMaps and DaemonSets; list and watch on pods |
+
 ## Steps
 
 Set the values every step shares; `WEIGHTS_S3_PREFIX` is the prefix that holds the `Ergo/` checkpoint directory, and `STAGER_ROLE_ARN` the IAM role that can read it. `TOLERATIONS` and `NODE_NAMES` are optional: if the GPU nodes carry taints other than `nvidia.com/gpu`, export `TOLERATIONS`, a YAML flow list that replaces the default; if other workloads can use the same nodes, export `NODE_NAMES`, comma-separated values of the nodes' `kubernetes.io/hostname` label that this layout may use. Without `NODE_NAMES` the spread constraint counts nodes another workload has filled, and engines that would have to double up on a free node stay Pending.
