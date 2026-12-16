@@ -13,6 +13,9 @@ source ./env_vars
 scenario="${1:?usage: $0 <scenario>   (one of: $SCENARIOS)}"
 scenario_model "$scenario" >/dev/null
 [ -d "manifests/scenarios/$scenario" ] || { echo "No manifests/scenarios/$scenario" >&2; exit 1; }
+if grep -q 'SGLANG_UCX_IMAGE' manifests/scenarios/"$scenario"/*.yaml && [ -z "${SGLANG_UCX_IMAGE:-}" ]; then
+  echo "$scenario needs SGLANG_UCX_IMAGE (build docker/sglang-ucx.Dockerfile, set it in env_vars)" >&2; exit 1
+fi
 
 others=$(k get dynamographdeployment -n "$NAMESPACE" -o name 2>/dev/null | grep -v "/$scenario\$" || true)
 if [ -n "$others" ]; then echo "Note: other deployments are present and may hold GPUs:"; echo "$others"; fi

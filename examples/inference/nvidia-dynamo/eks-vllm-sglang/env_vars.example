@@ -25,6 +25,9 @@ export SGLANG_IMAGE="${SGLANG_IMAGE:-nvcr.io/nvidia/ai-dynamo/sglang-runtime:${D
 # a backend for the GPU (trtllm_mha on Rubin), and FlashInfer in the 1.7.1 image has no such kernel for Rubin (sm_107).
 # Other choices are listed in `python3 -m dynamo.sglang --help` (flashinfer, fa3, trtllm_mha, ...).
 export SGLANG_ATTENTION_BACKEND="${SGLANG_ATTENTION_BACKEND:-triton}"
+# Workers of qwen-sglang-disagg-nvlink only: the SGLang image with a newer UCX under NIXL, built from
+# docker/sglang-ucx.Dockerfile and pushed to your registry. No default; that scenario needs it.
+export SGLANG_UCX_IMAGE="${SGLANG_UCX_IMAGE:-}"
 
 # ---- Shared storage ----
 # An existing PersistentVolumeClaim in $NAMESPACE that every node can mount (FSx for Lustre, for example).
@@ -49,7 +52,7 @@ model_info() {
 }
 
 # Scenario names are the directory names under manifests/scenarios and the DynamoGraphDeployment names.
-SCENARIOS="qwen-vllm-agg qwen-vllm-disagg qwen-sglang-agg qwen-sglang-disagg"
+SCENARIOS="qwen-vllm-agg qwen-vllm-disagg qwen-vllm-disagg-nvlink qwen-sglang-agg qwen-sglang-disagg qwen-sglang-disagg-nvlink"
 scenario_model() {
   case "$1" in
     qwen-*) echo qwen ;;
@@ -61,4 +64,4 @@ scenario_model() {
 k() { kubectl ${KUBE_CONTEXT:+--context "$KUBE_CONTEXT"} "$@"; }
 h() { helm ${KUBE_CONTEXT:+--kube-context "$KUBE_CONTEXT"} "$@"; }
 # Renders a scenario manifest; only these variables are replaced.
-render() { envsubst '$NAMESPACE $NODE_SELECTOR_KEY $NODE_SELECTOR_VALUE $PVC $VLLM_IMAGE $SGLANG_IMAGE $SGLANG_ATTENTION_BACKEND $UCX_PROTO_INFO' < "$1"; }
+render() { envsubst '$NAMESPACE $NODE_SELECTOR_KEY $NODE_SELECTOR_VALUE $PVC $VLLM_IMAGE $SGLANG_IMAGE $SGLANG_UCX_IMAGE $SGLANG_ATTENTION_BACKEND $UCX_PROTO_INFO' < "$1"; }
