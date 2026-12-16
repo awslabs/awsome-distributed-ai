@@ -82,9 +82,11 @@ def _params_on_meta():
 def init_meta_model(model, model_config):
     """Initialize a model whose storage was allocated with to_empty()."""
     with torch.no_grad():
+        # transformers 4.57.6 (pinned in requirements.txt) sets norm weights
+        # in _init_weights. Older releases such as 4.37.2, used by the
+        # slinky-slurm DLC image, only initialize Linear/Embedding there, so
+        # set norm weights first; _init_weights overwrites the rest.
         for module in model.modules():
-            # Norm layers (e.g. LlamaRMSNorm) start at weight=1 and have no
-            # reset_parameters(); Linear/Embedding are re-drawn by _init_weights.
             if hasattr(module, "reset_parameters"):
                 module.reset_parameters()
             elif type(module).__name__.endswith(("RMSNorm", "LayerNorm")):
