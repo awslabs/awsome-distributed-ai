@@ -244,6 +244,12 @@ case "$action" in
              awk 'NF {items = items sep $0; sep = ","} END {printf "{\"apiVersion\": \"v1\", \"kind\": \"List\", \"items\": [%s]}\n", items}' > "$backup")
         # An empty namespace has no previous layout to go back to.
         if grep -q '"items": \[\]' "$backup"; then rm -f "$backup"; backup=; fi
+        # A user who may not bind roles, such as a namespace admin, can create
+        # a RoleBinding only to a Role that is already stored, and a server
+        # dry run stores nothing. The router's Role is created first; it
+        # grants nothing until its RoleBinding exists.
+        awk '/^---$/ {if (doc ~ /\nkind: Role\n/) printf "%s", doc; doc = ""} {doc = doc $0 "\n"} END {if (doc ~ /\nkind: Role\n/) printf "%s", doc}' "$out" |
+            k apply -f - > /dev/null
         # Nothing is removed until the API server has accepted the new manifests.
         k apply --dry-run=server -f "$out" > /dev/null
         # Engines of a role this layout does not use, or of another TP_SIZE,
