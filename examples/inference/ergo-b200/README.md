@@ -225,7 +225,7 @@ Three settings come with it. A decode engine runs every batch through a captured
 
 | Component | Version |
 |---|---|
-| Engine base image | `lmsysorg/sglang:ergo@sha256:9ee14efcc12302596731874c7a6624efc350ea80a764a87b7aa8ce1df6b4ac28` (SGLang `0.0.0.dev1+gf27c133cb`, PyTorch 2.14.1+cu130) |
+| Engine base image | `lmsysorg/sglang:ergo@sha256:9ee14efcc12302596731874c7a6624efc350ea80a764a87b7aa8ce1df6b4ac28` (SGLang `0.0.0.dev1+g64f2f82a2`, PyTorch 2.14.1+cu130) |
 | NIXL | 1.6.0 |
 | EFA installer | 1.52.0 (aws-ofi-nccl 1.23.0, NGC package) |
 | NCCL | 2.31.2 |
