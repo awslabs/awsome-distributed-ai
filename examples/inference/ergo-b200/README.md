@@ -103,7 +103,7 @@ Set the values every step shares; `WEIGHTS_S3_PREFIX` is the prefix that holds t
 ```bash
 export AWS_REGION=us-east-1
 export CLUSTER_NAME=my-cluster
-export NAMESPACE=ergo
+export NAMESPACE="${NAMESPACE:-ergo}"
 export ENGINE=sglang
 export ROUTER=sgl-router
 export ROUTER_IMAGE=lmsysorg/sgl-router@sha256:461d547638d07c7f6097d4809823239bc932a58b3af869fb3e2a4f548dee969f
@@ -114,7 +114,12 @@ export NVME_HOST_PATH=/mnt/k8s-disks/0
 export MODEL_NAME=Ergo
 export SERVED_MODEL_NAME=amazon-ergo
 export KV_CACHE_DTYPE=fp8_e4m3
-kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f -
+```
+
+The namespace must exist. Creating one needs create on namespaces, which is cluster-scoped, so on a shared cluster a cluster administrator runs this once and you skip it:
+
+```bash
+kubectl create namespace "$NAMESPACE"
 ```
 
 Every script passes `NAMESPACE` to each `kubectl` call itself and never changes your kubeconfig's current context. Use a namespace of its own: `./5.cleanup.sh` removes everything in it that carries this example's labels. If Karpenter provisions the GPU nodes, give its NodePool a limit of the number of nodes you mean to use: engines that wait for GPUs are Pending pods, and Karpenter would launch nodes for them that have no staged weights.
