@@ -1,7 +1,8 @@
 ---
 id: slinky-operator-v1.3.0-upgrade
-status: in-progress
+status: done
 started: 2026-12-15
+completed: 2026-12-15
 ---
 
 # Slinky Slurm Operator v1.3.0 Upgrade — Plan
@@ -114,7 +115,7 @@ Grafana-supported region. 2 GPU nodes are needed to exercise multi-node
       shows the OFI plugin with the `efa` provider (not `NET/Socket`)
 - [x] 15a. Validate: pods healthy, `sinfo`, versions, GRES, sacct TRES, SSH,
       FSx mount, `srun nvidia-smi`, FSDP sbatch
-- [ ] 16. `destroy.sh`; write `shipped.md`
+- [x] 16. `destroy.sh`; write `shipped.md`
 
 ## Design Notes
 
