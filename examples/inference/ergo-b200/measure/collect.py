@@ -5,7 +5,6 @@ import csv
 import json
 import math
 from pathlib import Path
-from deployment import kubectl, read_config
 from scoring import (ORIGINAL_SUMMARY_KEYS, PAIR_SETTINGS, TPOT_METRICS, TTFT_METRICS, UNAVAILABLE,
                      availability_by_arch, check_reproduces, gap_data_available, highest_qualifying, load_file,
                      score, score_factory_for)
@@ -77,7 +76,6 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--runs", nargs="+", required=True, help="Directories containing rate-measured.json files")
     p.add_argument("--output", required=True)
-    p.add_argument("--config", help="Also collect live resources and engine logs from this configuration's namespace")
     p.add_argument("--ttft-slo-ms", type=float, help="TTFT bound, ms. Default: the one recorded with each file")
     p.add_argument("--tpot-slo-ms", type=float, help="TPOT bound, ms: per output token under mean and itl-p99, one raw gap under worst-itl. Default: recorded")
     p.add_argument("--attainment-fraction", type=float, help="Share of planned calls that must be good, e.g. 0.9. Default: recorded")
@@ -159,24 +157,6 @@ def main():
         notices += [f"{shape}: {mark}; measure again with them aligned to compare like with like" for mark in marks]
     for notice in notices:
         print(notice)
-    if a.config:
-        c = read_config(a.config)
-        (out / "config.json").write_text(json.dumps(c, indent=2))
-        for resource in ("pods", "deployments", "services", "events"):
-            (out / f"{resource}.json").write_text(kubectl(c, "get", resource, "-o", "json", capture_output=True).stdout)
-        pods = json.loads((out / "pods.json").read_text())["items"]
-        for pod in pods:
-            name = pod["metadata"]["name"]
-            if pod["metadata"].get("labels", {}).get("app.kubernetes.io/part-of") != "aim345-lab":
-                continue
-            (out / f"{name}.log").write_text(kubectl(c, "logs", name, "--all-containers=true", "--tail=-1", capture_output=True).stdout)
-            if pod["metadata"]["labels"].get("component") == "engine" and pod["status"]["phase"] == "Running":
-                ports = (30000, 30001) if c.get('placement') == 'packed' else (30000,)
-                for port in ports:
-                    for endpoint in ("metrics", "server_info"):
-                        code = f"import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:{port}/{endpoint}').read().decode())"
-                        suffix = f"{port}-{endpoint}" if c.get('placement') == 'packed' else endpoint
-                        (out / f"{name}-{suffix}.txt").write_text(kubectl(c, "exec", name, "-c", "engine", "--", "python3", "-c", code, capture_output=True).stdout)
     print(json.dumps({"summary_csv": str(out / "summary.csv"), "measured_rate_rows": len(rows), "qualified_rates": str(out / "qualified-rates.json"), "left_out": left_out}))
     if left_out:
         raise SystemExit(f"left out {len(left_out)} file(s) that could not be read as ramp files:\n" + "\n".join(f"{k}: {v}" for k, v in sorted(left_out.items())))

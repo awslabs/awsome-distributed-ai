@@ -9,7 +9,6 @@ import time
 import unittest
 import httpx
 from benchmark import stream_request, summarize
-from deployment import render
 from traffic import continuation, common_prefix, initial_prompt, tokenizer
 
 
@@ -88,23 +87,6 @@ class LabTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
             thread.join()
-
-    def test_deployments_hold_gpu_count_and_keep_both_selectors(self):
-        c = json.loads(Path('config.example.json').read_text())
-        c['nodes'] = ['node-a', 'node-b']
-        def workers(doc):
-            return [x for x in doc['items'] if x['kind'] == 'Deployment' and x['metadata']['labels'].get('component') == 'engine']
-        unified = workers(render(c, 'unified'))
-        split = workers(render(c, 'disaggregated'))
-        self.assertEqual(len(unified), 2)
-        self.assertEqual(len(split), 2)
-        for worker in split:
-            pod = worker['spec']['template']['spec']
-            engine = pod['containers'][0]
-            self.assertIn('--disaggregation-transfer-backend', engine['args'])
-            self.assertNotIn('--disaggregation-ib-device', engine['args'])
-            self.assertEqual({x['name']: x['value'] for x in engine['env']}['SGLANG_DISAGGREGATION_NIXL_BACKEND'], 'LIBFABRIC')
-            self.assertEqual(pod['preemptionPolicy'], 'Never')
 
     def test_a_staged_checkpoint_whose_tokenizer_class_only_the_engine_knows_loads_from_its_tokenizer_json(self):
         from tokenizers import Tokenizer, models, pre_tokenizers

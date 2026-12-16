@@ -1,18 +1,15 @@
 #!/usr/bin/env python3
 """Check installed versions, both launch selectors, and EFA RDMA byte deltas.
 
-Two ways to name the engines:
-  --config config.json    this lab's own deployment (engine container "engine", label component=engine)
-  --selector app=ergo-pd  any SGLang or vLLM PD deployment (--engine): the pods matching a label
-                          selector, inspected through the running engine process (PID 1 of --container),
-                          not the pod spec
+The engines are the pods matching --selector, inspected through the running engine process
+(PID 1 of --container), not the pod spec; --engine says whether they run SGLang or vLLM.
 """
 import argparse
 import asyncio
 import json
+import subprocess
 from pathlib import Path
 from benchmark import APIS, stream_request
-from deployment import kubectl, read_config
 from traffic import tokenizer, initial_prompt
 import httpx
 
@@ -42,7 +39,11 @@ for n in ('sglang','vllm','nixl','nixl-cu13','nixl-cu12'):
 print(json.dumps({'installed_versions':v}))"""
 
 
-def snapshot(c, pods, container="engine"):
+def kubectl(c, *args, **kwargs):
+    return subprocess.run(["kubectl", "--context", c["context"], "-n", c["namespace"], *args], check=True, text=True, **kwargs)
+
+
+def snapshot(c, pods, container):
     return {p["metadata"]["name"]: json.loads(kubectl(c, "exec", p["metadata"]["name"], "-c", container, "--", "python3", "-c", COUNTERS, capture_output=True).stdout) for p in pods}
 
 
@@ -58,102 +59,33 @@ async def smoke(c, url, **api):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--config", default="config.json")
-    p.add_argument("--selector", help="Label selector of the engine pods; replaces --config")
+    p.add_argument("--selector", required=True, help="Label selector of the engine pods")
     p.add_argument("--engine", choices=("sglang", "vllm"), default="sglang",
                    help="Engine of the --selector pods: which launch flags prove NIXL over LIBFABRIC")
     p.add_argument("--api", choices=APIS, help="Request format of the smoke request (default: sglang for SGLang, openai for vLLM)")
     p.add_argument("--served-model-name", help="Model name for the smoke request with --api openai")
     p.add_argument("--role-label", default="llm-d.ai/role",
                    help="Pod label holding prefill/decode (with --engine vllm, whose launch flags do not name the role)")
-    p.add_argument("--container", help="Engine container name (with --selector; default: sglang or vllm, as --engine)")
-    p.add_argument("--namespace", default="default", help="With --selector")
-    p.add_argument("--context", help="kubectl context (with --selector; default: current)")
-    p.add_argument("--model", help="Tokenizer for the smoke request: HF id or local path (with --selector)")
-    p.add_argument("--revision", help="HF revision of --model (with --selector)")
-    p.add_argument("--instance-type", help="Recorded in the result (with --selector)")
+    p.add_argument("--container", help="Engine container name (default: sglang or vllm, as --engine)")
+    p.add_argument("--namespace", default="default", help="Namespace of the engine pods")
+    p.add_argument("--context", help="kubectl context (default: current)")
+    p.add_argument("--model", required=True, help="Tokenizer for the smoke request: HF id or local path")
+    p.add_argument("--revision", help="HF revision of --model")
+    p.add_argument("--instance-type", help="Recorded in the result")
     p.add_argument("--counter-selector", help="Pods with hostNetwork that read the EFA counters of their node, "
                    "e.g. app=efa-counter-reader (efa-counter-reader.yaml). Needed when the engines run "
-                   "on the pod network, where the kernel does not publish hw_counters (with --selector)")
+                   "on the pod network, where the kernel does not publish hw_counters")
     p.add_argument("--url", required=True)
     p.add_argument("--output", required=True)
-    p.add_argument("--bandwidth-gib-s", type=float, help="Measured GPU-buffer fabric bandwidth, never a datasheet peak")
-    p.add_argument("--bandwidth-evidence", help="Path to the matching hardware microbenchmark transcript")
     a = p.parse_args()
-    if a.selector:
-        if not a.model:
-            p.error("--selector needs --model for the smoke request")
-        a.container = a.container or a.engine
-        return selector_mode(a)
-    c = read_config(a.config)
-    if a.bandwidth_gib_s is not None and c.get('engine_profile') == 'v4-optional':
-        p.error('The optional V4 cache layout needs separate byte accounting; the V2 MLA wire-time formula does not apply')
-    pods = json.loads(kubectl(c, "get", "pods", "-l", "component=engine", "-o", "json", capture_output=True).stdout)["items"]
-    packed = c.get('placement') == 'packed'
-    assert len(pods) == 1 if packed else len(pods) >= 2
-    if not packed:
-        assert len({x["spec"]["nodeName"] for x in pods}) == len(pods), "Transfer must cross nodes"
-    versions = {}
-    launches = {}
-    for pod in pods:
-        engine = next(x for x in pod["spec"]["containers"] if x["name"] == "engine")
-        plans = [{'args': engine.get('args', []), 'env': {x['name']: x.get('value') for x in engine['env']}}]
-        if packed:
-            code = "import json,pathlib; plans=json.load(open('/tmp/aim345-engine-plans.json')); print(json.dumps([dict(role=p['role'],args=pathlib.Path('/proc/%s/cmdline'%p['pid']).read_text().strip('\\0').split('\\0'),env=dict(x.split('=',1) for x in pathlib.Path('/proc/%s/environ'%p['pid']).read_text().strip('\\0').split('\\0') if x.startswith(('FI_PROVIDER=','SGLANG_DISAGGREGATION_NIXL_BACKEND=','CUDA_VISIBLE_DEVICES=')))) for p in plans]))"
-            plans = json.loads(kubectl(c, 'exec', pod['metadata']['name'], '-c', 'engine', '--', 'python3', '-c', code, capture_output=True).stdout)
-            assert {x['role'] for x in plans} == {'prefill', 'decode'}
-        for plan in plans:
-            args, env = plan['args'], plan['env']
-            assert args[args.index("--disaggregation-transfer-backend") + 1] == "nixl"
-            assert "--disaggregation-ib-device" not in args
-            assert env["SGLANG_DISAGGREGATION_NIXL_BACKEND"] == "LIBFABRIC"
-            assert env["FI_PROVIDER"] == "efa"
-        launches[pod['metadata']['name']] = plans
-        versions[pod["metadata"]["name"]] = json.loads(kubectl(c, "exec", pod["metadata"]["name"], "-c", "engine", "--", "python3", "-c", Path(__file__).with_name("verify_image.py").read_text(), capture_output=True).stdout)
-    profiles = {v['engine_profile'] for v in versions.values()}
-    expected = c.get('engine_profile', 'mainline')
-    assert profiles == {expected}, f"Expected {expected}, observed {profiles}"
-    before = snapshot(c, pods)
-    response = asyncio.run(smoke(c, a.url))
-    after = snapshot(c, pods)
-    deltas = {pod: {key: after[pod][key] - value for key, value in values.items()} for pod, values in before.items()}
-    rdma_bytes = sum(max(0, value) for values in deltas.values() for key, value in values.items() if key.endswith(("rdma_write_bytes", "rdma_read_bytes")))
-    # Packed placement cannot reach the RDMA assertion: prefill and decode are processes on one node
-    # and libfabric is free to complete the transfer over `shm`, leaving the EFA counters flat. Report
-    # that outcome under its own status value instead of the same `VALIDATED` the cross-node path earns,
-    # so a flat counter is not read as "KV transfer over EFA was verified".
-    if not response["ok"]:
-        status = "UNVALIDATED"
-    elif packed:
-        status = "VALIDATED-SELECTORS-ONLY"
-    else:
-        status = "VALIDATED" if rdma_bytes > 0 else "UNVALIDATED"
-    result = {"instance_type": c["instance_type"], "evidence_scope": "mechanism-validation", "versions": versions, "engine_profile": expected, "pods": pods, "response": response, "before_bytes": before, "after_bytes": after, "delta_bytes": deltas,
-              "status": status, "rdma_counter_delta_bytes": rdma_bytes,
-              "launches": launches, "placement": c.get('placement', 'separate-nodes'),
-              "cross_node_efa_status": "UNVALIDATED: co-located prefill/decode" if packed else ("VALIDATED positive path" if response['ok'] and rdma_bytes > 0 else "UNVALIDATED"),
-              "rdma_counter_note": "Packed placement: a zero delta is the expected observation and shows libfabric selected a same-node provider. It is evidence about provider selection, not a transport failure." if packed else "Separate-node placement: a positive delta is required for VALIDATED.",
-              "scope": "Positive configured path only. Shared-node counters include other traffic; inspect provider/GPU registration logs. This does not validate negative selector controls or GPUDirect absence of staging by itself."}
-    if a.bandwidth_gib_s is not None:
-        assert a.bandwidth_gib_s > 0 and a.bandwidth_evidence
-        transcript = Path(a.bandwidth_evidence).read_text()
-        # MLA logical cache, all layers. TP replication and protocol overhead are not included.
-        import urllib.request
-        cfg = json.load(urllib.request.urlopen(f"https://huggingface.co/{c['model_id']}/resolve/{c['model_revision']}/config.json"))
-        logical_bytes = 1024 * cfg["num_hidden_layers"] * (cfg["kv_lora_rank"] + cfg["qk_rope_head_dim"]) * 2
-        result["attribution"] = {"input_tokens": 1024, "logical_kv_bytes": logical_bytes, "bf16_bytes_per_element": 2, "measured_fabric_gib_per_s": a.bandwidth_gib_s, "ideal_wire_time_ms": logical_bytes / (a.bandwidth_gib_s * 1024**3) * 1000, "bandwidth_evidence": transcript, "qualification": "Lower-bound estimate; count all layers and tensor-parallel replication before attributing a residual to connection setup"}
-    out = Path(a.output)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(result, indent=2))
-    print(json.dumps({"status": result["status"], "engine_profile": expected, "instance_type": c["instance_type"], "placement": result['placement'], "cross_node_efa_status": result['cross_node_efa_status'], "rdma_counter_delta_bytes": rdma_bytes, "rdma_counter_note": result["rdma_counter_note"], "file": str(out)}))
-    if result["status"] not in ("VALIDATED", "VALIDATED-SELECTORS-ONLY"):
-        raise SystemExit(1)
+    a.container = a.container or a.engine
+    return selector_mode(a)
+
 
 def selector_mode(a):
-    """Same evidence as the config mode for engines this lab did not deploy. Placement is read from
-    the pods: prefill and decode on one node count as VALIDATED only when libfabric's shm path is
-    off (FI_EFA_ENABLE_SHM_TRANSFER=0) and the EFA counters moved, i.e. the KV went through the
-    EFA device (loopback) rather than host shared memory."""
+    """Placement is read from the pods: prefill and decode on one node count as VALIDATED only when
+    libfabric's shm path is off (FI_EFA_ENABLE_SHM_TRANSFER=0) and the EFA counters moved, i.e. the
+    KV went through the EFA device (loopback) rather than host shared memory."""
     c = {"context": a.context or kubectl_current_context(), "namespace": a.namespace,
          "model_id": a.model, "model_revision": a.revision, "instance_type": a.instance_type}
     pods = [x for x in json.loads(kubectl(c, "get", "pods", "-l", a.selector, "-o", "json", capture_output=True).stdout)["items"]
@@ -262,7 +194,6 @@ def smoke_api(a):
 
 
 def kubectl_current_context():
-    import subprocess
     return subprocess.run(["kubectl", "config", "current-context"], check=True, text=True, capture_output=True).stdout.strip()
 
 
