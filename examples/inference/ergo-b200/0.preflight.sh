@@ -58,13 +58,13 @@ fi
 namespace="${NAMESPACE:-$(kubectl config view --minify -o jsonpath='{..namespace}')}"
 namespace="${namespace:-default}"
 pass "API server: context $(kubectl config current-context), namespace ${namespace}"
+if ! err="$(kubectl -n "${namespace}" get serviceaccount default 2>&1 >/dev/null)"; then
+    fail "namespace: cannot read the default ServiceAccount of ${namespace}: ${err} (README, Steps: create the namespace)"
+fi
 if [[ "$(kubectl auth can-i create deployments -n "${namespace}" 2>/dev/null)" == yes ]]; then
     pass "permission: create deployments in ${namespace}"
 else
     fail "permission: cannot create deployments in ${namespace}"
-fi
-if ! kubectl -n "${namespace}" get serviceaccount default >/dev/null 2>&1; then
-    fail "namespace: ${namespace} does not exist or its default ServiceAccount cannot be read (README, Steps: create the namespace)"
 fi
 
 # One call for every node: name, type, allocatable GPUs and EFA devices, Ready.

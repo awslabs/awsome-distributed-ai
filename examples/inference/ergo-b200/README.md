@@ -48,7 +48,7 @@ Not covered:
 
 | Item | Status |
 |---|---|
-| Layouts not named in the table, such as pd 2+1 or unequal counts at `TP_SIZE=4`, and more than four nodes | Deployed by `apply` like any other layout; not run here |
+| Layouts not named in the table, such as pd 2+1 or unequal counts at `TP_SIZE=4`, and more than four nodes | Deployed by `apply` like any other layout; not checked with `./4.measure.sh` |
 | `MOE_A2A_BACKEND=deepep_v2` | Selectable; not in the matrix |
 | The steps below without `TOLERATIONS` and `NODE_NAMES`, on GPU nodes that carry only the `nvidia.com/gpu` taint | Rendered only; the nodes used carry two more taints and are shared, so every run set both |
 | A cluster created from [`architectures/amazon-eks`](../../../architectures/amazon-eks), or SageMaker HyperPod EKS | Not run. HyperPod is expected to work with `NVME_HOST_PATH=/opt/dlami/nvme` |
@@ -86,7 +86,7 @@ The cluster has to provide the pieces in the table. A cluster created from [`arc
 
 On your machine: `kubectl` for the cluster, the AWS CLI, `envsubst` (GNU gettext), and Docker for step 1. The commands below run from this directory.
 
-The steps need these Kubernetes permissions, where apply means get, create and patch, and delete by label means list and delete. Everything except reading nodes is inside `NAMESPACE`: the built-in `admin` ClusterRole bound in the namespace covers every step, and reading nodes, which is cluster-scoped, is needed only by step 0 and is optional in steps 3 and 4. Steps 3 and 4 create Roles for the router (get, list and watch on pods, Services and EndpointSlices) and for the harness (get and list on pods, create on `pods/exec`), and Kubernetes lets a user create a Role only with permissions the user holds, or with escalate on Roles and bind on RoleBindings.
+The steps need these Kubernetes permissions, where apply means get, create and patch, and delete by label means list and delete. Everything except reading nodes is inside `NAMESPACE`: the built-in `admin` ClusterRole bound in the namespace covers steps 3 to 5, and reading nodes, which is cluster-scoped, is needed by step 0 and is optional in steps 3 and 4. Without it, step 0 reports that one check as FAIL and the other checks still run. Steps 3 and 4 create Roles for the router (get, list and watch on pods, Services and EndpointSlices) and for the harness (get and list on pods, create on `pods/exec`), and Kubernetes lets a user create a Role only with permissions the user holds or with escalate on Roles, and bind it only with those permissions or with bind on that Role.
 
 | Step | Permissions |
 |---|---|
