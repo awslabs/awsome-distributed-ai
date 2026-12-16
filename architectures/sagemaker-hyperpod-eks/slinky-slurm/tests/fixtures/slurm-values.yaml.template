@@ -51,7 +51,7 @@ controller:
       repository: ghcr.io/slinkyproject/slurmctld
       tag: *slurmImageTag
   # NOTE: Chart v1.2.0+ no longer sets these in slurm.conf by default.
-  # They are required for GPU GRES scheduling, cgroup device isolation,
+  # They are required for GPU GRES scheduling, cgroup process tracking,
   # GPU accounting, and returning recovered nodes to service.
   # Ref: https://slurm.schedmd.com/slurm.conf.html
   extraConfMap:

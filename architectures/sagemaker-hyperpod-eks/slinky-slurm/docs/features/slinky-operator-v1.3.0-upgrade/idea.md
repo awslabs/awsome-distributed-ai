@@ -28,7 +28,7 @@ operator and chart changed several defaults this sample relies on.
 | 1 | Compatibility matrix starts at Kubernetes 1.35 | Sample defaults to 1.34 |
 | 2 | NodeSet `partition.enabled` defaults to `false` (v1.1.0) | `slinky` partition disappears |
 | 3 | Default `all` partition removed (v1.2.0) | No default partition; `srun`/`sbatch` without `-p` fails |
-| 4 | Default `slurm.conf` pruned (v1.2.0): `GresTypes=gpu`, `ReturnToService=2`, `ProctrackType=proctrack/cgroup`, `TaskPlugin=task/affinity,task/cgroup`, `PrologFlags=Contain`, `SlurmctldParameters=enable_stepmgr` | GPU GRES no longer valid without `GresTypes=gpu`; nodes no longer auto-return; no cgroup confinement |
+| 4 | Default `slurm.conf` pruned (v1.2.0): `GresTypes=gpu`, `ReturnToService=2`, `ProctrackType=proctrack/cgroup`, `TaskPlugin=task/affinity,task/cgroup`, `PrologFlags=Contain`, `SlurmctldParameters=enable_stepmgr` | GPU GRES no longer valid without `GresTypes=gpu`; nodes no longer auto-return; no cgroup process tracking |
 | 5 | `AccountingStorageTRES=gres/gpu` and `JobAcctGatherType=jobacct_gather/cgroup` no longer set | GPU usage not tracked in `sacct` |
 | 6 | LoginSet `extraSshdConfig` deprecated (v1.3.0) | Must move to a ConfigMap mounted under `/etc/ssh/sshd_config.d/` |
 | 7 | Default images moved to `26.05-ubuntu26.04` (v1.2.0) | `dlc-slurmd` built on `slurmd:26.05.6-ubuntu24.04` would run an older slurmd than slurmctld |

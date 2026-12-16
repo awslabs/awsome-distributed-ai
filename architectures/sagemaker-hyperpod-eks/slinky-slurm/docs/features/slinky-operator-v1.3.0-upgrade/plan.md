@@ -97,13 +97,22 @@ Fixing that is a shared-module change and out of scope; test moved to a
 Grafana-supported region. 2 GPU nodes are needed to exercise multi-node
 `srun`/NCCL over EFA (`ml.g5.8xlarge` is the smallest g5 with EFA).
 
-- [ ] 13. `deploy.sh --infra tf --region ap-northeast-1 --az-id apne1-az1
+- [x] 13. `deploy.sh --infra tf --region ap-northeast-1 --az-id apne1-az1
       --instance-type ml.g5.8xlarge --instance-count 2`
-- [ ] 14. `install.sh` (CodeBuild image build + Helm installs)
-- [ ] 15. Validate EFA on the rebuilt image: `vpc.amazonaws.com/efa` allocated to
+  - Apply blocker in the shared module (fixed in a **separate PR**, not on
+    this branch): the HyperPod observability add-on rejected
+    `metricsProvider.customMetrics` and top-level `logging`; the add-on
+    schema uses `metricsProvider.clusterMetrics` and `metricsProvider.logging`.
+    Branch `fix/hyperpod-eks-tf-observability-addon-schema`. Applied to the
+    test cluster as an uncommitted working-tree change only.
+  - Local-environment issue (no repo change): `/tmp/helm-repo` had no local
+    `main` branch, so the module's `git_cleanup` step (`git checkout main`)
+    failed after the chart was installed; created it from `origin/main`.
+- [x] 14. `install.sh` (CodeBuild image build + Helm installs)
+- [x] 15. Validate EFA on the rebuilt image: `vpc.amazonaws.com/efa` allocated to
       slurmd pods, `fi_info -p efa` in a slurmd pod, and the multi-node NCCL log
       shows the OFI plugin with the `efa` provider (not `NET/Socket`)
-- [ ] 15a. Validate: pods healthy, `sinfo`, versions, GRES, sacct TRES, SSH,
+- [x] 15a. Validate: pods healthy, `sinfo`, versions, GRES, sacct TRES, SSH,
       FSx mount, `srun nvidia-smi`, FSDP sbatch
 - [ ] 16. `destroy.sh`; write `shipped.md`
 
@@ -114,8 +123,16 @@ Grafana-supported region. 2 GPU nodes are needed to exercise multi-node
 Upstream pruned them to be un-opinionated. This sample *is* opinionated: it
 runs GPU training. Without `GresTypes=gpu`, the NodeSet's `Gres=gpu:a10g:1`
 is rejected by slurmctld; without `ReturnToService=2`, a node that restarts
-(e.g. HyperPod auto-repair) stays DOWN; without cgroup task/proctrack, GPU
-device isolation between jobs is lost.
+(e.g. HyperPod auto-repair) stays DOWN; without cgroup proctrack/task plugins,
+job processes are not tracked or CPU/memory-bound per job.
+
+Note: these plugins alone do **not** isolate GPUs between jobs. The
+operator-generated `cgroup.conf` (unchanged since v1.0.1) sets only
+`CgroupPlugin=cgroup/v2` and `IgnoreSystemd=yes`, so `ConstrainDevices=no`.
+Verified on the test cluster: a job without `--gres` still sees
+`/dev/nvidia0`. With one GPU per slurmd pod this has no practical effect;
+on multi-GPU pods, jobs that don't request GPUs can see all of the pod's
+GPUs. Device constraint is a separate change, out of scope here.
 
 ### Why the sshd drop-in instead of `extraSshdConfig`
 
