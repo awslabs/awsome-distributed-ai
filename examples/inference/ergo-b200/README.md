@@ -86,15 +86,15 @@ The cluster has to provide the pieces in the table. A cluster created from [`arc
 
 On your machine: `kubectl` for the cluster, the AWS CLI, `envsubst` (GNU gettext), and Docker for step 1. The commands below run from this directory.
 
-The steps need these Kubernetes permissions, where apply means get, create and patch. Everything except listing nodes is inside `NAMESPACE`, so a namespace administrator can run the example once a cluster administrator grants list on nodes. Steps 3 and 4 create Roles for the router and the harness, and Kubernetes lets a user create a Role only with permissions the user holds, so the user also needs get, list and watch on pods, Services and EndpointSlices, and create on `pods/exec`.
+The steps need these Kubernetes permissions, where apply means get, create and patch, and delete by label means list and delete. Everything except reading nodes is inside `NAMESPACE`: the built-in `admin` ClusterRole bound in the namespace covers every step, and reading nodes, which is cluster-scoped, is needed only by step 0 and is optional in steps 3 and 4. Steps 3 and 4 create Roles for the router (get, list and watch on pods, Services and EndpointSlices) and for the harness (get and list on pods, create on `pods/exec`), and Kubernetes lets a user create a Role only with permissions the user holds, or with escalate on Roles and bind on RoleBindings.
 
 | Step | Permissions |
 |---|---|
-| 0 | list on nodes (cluster-scoped); create on Deployments |
-| 2 | get and create on ServiceAccounts; apply and get on DaemonSets. The Pod Identity association before it is an AWS call (`eks:CreatePodIdentityAssociation`) |
-| 3 | apply and delete on Deployments and Services; apply on ServiceAccounts, Roles and RoleBindings; list on pods. list on nodes is optional: without it the capacity check before apply is skipped |
-| 4 | get on Services; get and watch on Deployments; list and get on pods; create and delete on ConfigMaps and Jobs; apply, delete and watch on DaemonSets; apply on ServiceAccounts, Roles and RoleBindings; get on `pods/log`; create on `pods/exec` |
-| 5 | delete on Deployments, Services, ServiceAccounts, Roles, RoleBindings, Jobs, ConfigMaps and DaemonSets; list and watch on pods |
+| 0 | get on ServiceAccounts (the namespace's `default`, to see that the namespace exists); list on nodes; the check on creating Deployments asks the API server and needs no permission of its own |
+| 2 | get and create on ServiceAccounts; apply on DaemonSets, and list and watch on them for `rollout status`. The Pod Identity association before it is an AWS call (`eks:CreatePodIdentityAssociation`) |
+| 3 | apply on Deployments, Services, ServiceAccounts, Roles and RoleBindings; delete by label on Deployments and Services; list on pods; list and watch on Deployments for `rollout status`. list on nodes is optional: without it the capacity check before apply is skipped |
+| 4 | get on Services; get, list and watch on Deployments; get and list on pods; create and delete on ConfigMaps; apply, get and delete on Jobs; apply, delete, list and watch on DaemonSets; apply on ServiceAccounts, Roles and RoleBindings; get on `pods/log`; create on `pods/exec`; list on events when a harness pod fails. get on nodes is optional: without it the results carry no region |
+| 5 | delete by label on Deployments, Services, ServiceAccounts, Roles, RoleBindings, Jobs and DaemonSets; delete on ConfigMaps; list and watch on pods |
 
 ## Steps
 
@@ -114,12 +114,13 @@ export NVME_HOST_PATH=/mnt/k8s-disks/0
 export MODEL_NAME=Ergo
 export SERVED_MODEL_NAME=amazon-ergo
 export KV_CACHE_DTYPE=fp8_e4m3
+echo "NAMESPACE=$NAMESPACE"
 ```
 
-The namespace must exist. Creating one needs create on namespaces, which is cluster-scoped, so on a shared cluster a cluster administrator runs this once and you skip it:
+`NAMESPACE` keeps a value already exported in the shell, and the line above prints the one every step will use; `./5.cleanup.sh` deletes this example's objects there. The namespace must exist. Creating one needs create on namespaces, which is cluster-scoped, so on a shared cluster a cluster administrator runs this once and you skip it; it changes nothing when the namespace exists:
 
 ```bash
-kubectl create namespace "$NAMESPACE"
+kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f -
 ```
 
 Every script passes `NAMESPACE` to each `kubectl` call itself and never changes your kubeconfig's current context. Use a namespace of its own: `./5.cleanup.sh` removes everything in it that carries this example's labels. If Karpenter provisions the GPU nodes, give its NodePool a limit of the number of nodes you mean to use: engines that wait for GPUs are Pending pods, and Karpenter would launch nodes for them that have no staged weights.

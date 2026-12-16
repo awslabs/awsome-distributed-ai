@@ -17,8 +17,10 @@
 #
 # What it checks, against the current kubectl context and NAMESPACE (default
 # the context's namespace, else default):
-#   - the API server answers and you may create Deployments in the namespace
-#   - you may list nodes (cluster-scoped); a denial fails the check by name
+#   - the API server answers, the namespace exists (its default
+#     ServiceAccount can be read) and you may create Deployments in it
+#   - you may list nodes, which is cluster-scoped; when RBAC denies it the
+#     check says so instead of reporting a missing node type
 #   - at least one node of INSTANCE_TYPE is Ready and advertises GPUS GPUs
 #     and EFA_DEVICES EFA devices, which needs the NVIDIA device plugin, the
 #     EFA device plugin, and EFA interfaces attached when the instance was
@@ -61,15 +63,22 @@ if [[ "$(kubectl auth can-i create deployments -n "${namespace}" 2>/dev/null)" =
 else
     fail "permission: cannot create deployments in ${namespace}"
 fi
+if ! kubectl -n "${namespace}" get serviceaccount default >/dev/null 2>&1; then
+    fail "namespace: ${namespace} does not exist or its default ServiceAccount cannot be read (README, Steps: create the namespace)"
+fi
 
 # One call for every node: name, type, allocatable GPUs and EFA devices, Ready.
-# Listing nodes is cluster-scoped, so a denial is reported as itself rather
-# than as a missing node type.
+# Listing nodes is cluster-scoped; RBAC is asked first, so a denial is reported
+# as itself and any other failure of the call as a failed call.
 listed=1
-nodes="$(kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.labels.node\.kubernetes\.io/instance-type}{"\t"}{.status.allocatable.nvidia\.com/gpu}{"\t"}{.status.allocatable.vpc\.amazonaws\.com/efa}{"\t"}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}')" || {
+nodes=""
+if [[ "$(kubectl auth can-i list nodes 2>/dev/null)" == no ]]; then
     listed=0
-    fail "node: cannot list nodes (this check needs list on nodes, which is cluster-scoped; kubectl's error is above)"
-}
+    fail "node: you may not list nodes, which is cluster-scoped (a cluster administrator can grant list on nodes)"
+elif ! nodes="$(kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.labels.node\.kubernetes\.io/instance-type}{"\t"}{.status.allocatable.nvidia\.com/gpu}{"\t"}{.status.allocatable.vpc\.amazonaws\.com/efa}{"\t"}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}')"; then
+    listed=0
+    fail "node: kubectl get nodes failed (its error is above)"
+fi
 matched=0
 qualified=0
 while IFS=$'\t' read -r name type gpu efa ready; do
