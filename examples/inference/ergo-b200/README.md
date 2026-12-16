@@ -32,30 +32,23 @@ The use case's files are not changed by this example.
 
 ## Support matrix
 
-`./3.deploy.sh apply` deploys any replica counts at `TP_SIZE` 4 or 8; whether a layout fits is decided by the scheduler on the nodes you give it. The rows below are the layouts this example was run with, on one to four nodes. Each row was deployed with `./3.deploy.sh apply` and checked with `./4.measure.sh smoke`, and most also with `./4.measure.sh full`, on `p6-b200.48xlarge` nodes, `MOE_A2A_BACKEND=none` and `MEM_FRACTION_STATIC` unset; the result is the check's verdict, and for PD the KV bytes are what the EFA counters of the engines' nodes moved for one verification request, between a prefill and a decode engine that the scheduler placed on two nodes or on one. "Nodes used" is where the scheduler put the engines when the run was given that many nodes; a layout that fits on fewer nodes may still spread. They show that each layout serves correctly, not which is faster.
+`./3.deploy.sh apply` deploys any replica counts at `TP_SIZE` 4 or 8 on any number of nodes; nothing in the scripts or templates lists layouts or node counts. The router finds engines by label (`--service-discovery` with `--selector`, or `--prefill-selector` and `--decode-selector` for PD), and the scheduler decides whether a layout fits on the nodes you give it, so a larger layout needs no change here.
 
-| `ENGINE` | `ROUTER` | Layout | `TP_SIZE` | Nodes used | `./4.measure.sh smoke` | `./4.measure.sh full` |
-|---|---|---|---|---|---|---|
-| `sglang` | `sgl-router` | agg 1 | 8 | 1 | PASS | PASS |
-| `sglang` | `sgl-router` | agg 2 | 8 | 2 | PASS | PASS |
-| `sglang` | `sgl-router` | agg 3 | 8 | 3 | PASS | - |
-| `sglang` | `sgl-router` | agg 4 | 4 | 2 | PASS | PASS |
-| `sglang` | `sgl-router` | agg 4 | 8 | 4 | PASS | PASS |
-| `sglang` | `sgl-router` | agg 8 | 4 | 4 | PASS | - |
-| `sglang` | `sgl-router` | pd 1+1 | 4 | 2 | PASS; KV 83,892,480 B across nodes | PASS; KV 83,892,480 B across nodes |
-| `sglang` | `sgl-router` | pd 1+1 | 8 | 2 | PASS; KV 83,898,880 B across nodes | PASS; KV 83,898,880 B across nodes |
-| `sglang` | `sgl-router` | pd 1+2 | 8 | 3 | PASS; KV 83,898,880 B across nodes | - |
-| `sglang` | `sgl-router` | pd 1+3 | 8 | 4 | PASS; KV 83,898,880 B across nodes | - |
-| `sglang` | `sgl-router` | pd 2+2 | 4 | 2 | PASS; KV 83,892,480 B within a node | PASS; KV 83,892,480 B within a node |
-| `sglang` | `sgl-router` | pd 2+2 | 8 | 4 | PASS; KV 83,898,880 B across nodes | PASS; KV 83,898,880 B across nodes |
-| `sglang` | `sgl-router` | pd 3+3 | 4 | 3 | PASS; KV 83,892,480 B within a node | - |
-| `sglang` | `sgl-router` | pd 4+4 | 4 | 4 | PASS; KV 83,892,480 B within a node | - |
+What has to work for an arbitrary layout is a small set of properties, and the table below lists each property with the layouts that exercised it. A new layout adds a name to a cell, not a row. Every layout listed was deployed with `./3.deploy.sh apply` and passed `./4.measure.sh smoke` on one to four `p6-b200.48xlarge` nodes, with `MOE_A2A_BACKEND=none` and `MEM_FRACTION_STATIC` unset; layouts marked with `*` also passed `./4.measure.sh full`. For PD, the KV bytes are what the EFA counters of the engines' nodes moved for one verification request. The runs show that each layout serves correctly, not which is faster.
+
+| Property | Layouts that exercised it (`ENGINE=sglang`, `ROUTER=sgl-router`) | Result |
+|---|---|---|
+| One engine per node (`TP_SIZE=8`), aggregated | agg 1\*, 2\*, 3, 4\* | PASS |
+| Two engines per node (`TP_SIZE=4`), aggregated | agg 4\* (2 nodes), 8 (4 nodes) | PASS |
+| PD with the KV cache crossing nodes over EFA | `TP_SIZE=8`: pd 1+1\*, 1+2, 1+3, 2+2\*; `TP_SIZE=4`: pd 1+1\* | PASS; 83,898,880 B (`TP_SIZE=8`) and 83,892,480 B (`TP_SIZE=4`) per request |
+| PD with prefill and decode on the same node | `TP_SIZE=4`: pd 2+2\* (2 nodes), 3+3 (3 nodes), 4+4 (4 nodes) | PASS; 83,892,480 B per request |
+| Unequal prefill and decode counts | pd 1+2, 1+3 (`TP_SIZE=8`) | PASS |
 
 Not covered:
 
 | Item | Status |
 |---|---|
-| Layouts outside the rows above, and more than four nodes | Deployed by `apply` like any other; not run here |
+| Layouts not named in the table, such as pd 2+1 or unequal counts at `TP_SIZE=4`, and more than four nodes | Deployed by `apply` like any other layout; not run here |
 | `MOE_A2A_BACKEND=deepep_v2` | Selectable; not in the matrix |
 | The steps below without `TOLERATIONS` and `NODE_NAMES`, on GPU nodes that carry only the `nvidia.com/gpu` taint | Rendered only; the nodes used carry two more taints and are shared, so every run set both |
 | A cluster created from [`architectures/amazon-eks`](../../../architectures/amazon-eks), or SageMaker HyperPod EKS | Not run. HyperPod is expected to work with `NVME_HOST_PATH=/opt/dlami/nvme` |
