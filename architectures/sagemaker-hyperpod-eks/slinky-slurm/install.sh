@@ -192,7 +192,7 @@ if [[ -z "${VPC_ID:-}" ]]; then
 fi
 
 AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
-resolve_iam_names "${EKS_CLUSTER_NAME}"
+resolve_iam_names "${EKS_CLUSTER_NAME}" "${AWS_REGION}"
 
 ###########################
 ## Install cert-manager ###
@@ -550,14 +550,19 @@ kubectl wait --for=condition=Ready mariadb/mariadb \
 echo ""
 echo "Installing Slurm Operator (v${SLURM_OPERATOR_VERSION})..."
 
-# Delete stale CRDs only if they exist (upgrading from pre-1.0 Slinky)
+# Delete stale CRDs only if they are from pre-1.0 Slinky. v1.0+ NodeSet CRDs
+# serve v1beta1; deleting those would delete every NodeSet and worker pod.
 if kubectl get crd clusters.slinky.slurm.net &>/dev/null; then
     echo "  Removing stale CRD: clusters.slinky.slurm.net"
     kubectl delete crd clusters.slinky.slurm.net
 fi
 if kubectl get crd nodesets.slinky.slurm.net &>/dev/null; then
-    echo "  Removing stale CRD: nodesets.slinky.slurm.net"
-    kubectl delete crd nodesets.slinky.slurm.net
+    NODESET_CRD_VERSIONS=$(kubectl get crd nodesets.slinky.slurm.net \
+        -o jsonpath='{.spec.versions[*].name}')
+    if [[ " ${NODESET_CRD_VERSIONS} " != *" v1beta1 "* ]]; then
+        echo "  Removing stale pre-1.0 CRD: nodesets.slinky.slurm.net (${NODESET_CRD_VERSIONS})"
+        kubectl delete crd nodesets.slinky.slurm.net
+    fi
 fi
 
 helm upgrade --install slurm-operator \
@@ -584,19 +589,20 @@ if ! helm status slurm -n slurm &>/dev/null; then
     echo "  Slurm cluster installed."
 else
     echo "  Slurm cluster already installed."
-    echo "  To update: helm upgrade slurm oci://ghcr.io/slinkyproject/charts/slurm \\"
+    echo "  To update (including a new login NLB source IP after re-running setup.sh):"
+    echo "    helm upgrade slurm oci://ghcr.io/slinkyproject/charts/slurm \\"
     echo "    --values=${SCRIPT_DIR}/slurm-values.yaml --version=${SLURM_CHART_VERSION} -n slurm"
 fi
 
 ###########################
-## Configure NLB ##########
+## Wait for NLB ###########
 ###########################
 
+# The login Service is created by the Slurm chart with its NLB annotations
+# and loadBalancerClass (see slurm-values.yaml.template), so the first
+# hostname it reports is the final internet-facing NLB.
 echo ""
-echo "Configuring login service NLB..."
-
-# Wait for the login service to exist
-echo "  Waiting for slurm-login-slinky service..."
+echo "Waiting for slurm-login-slinky service..."
 MAX_WAIT=60
 WAIT_COUNT=0
 until kubectl get service slurm-login-slinky -n slurm &>/dev/null; do
@@ -609,23 +615,6 @@ until kubectl get service slurm-login-slinky -n slurm &>/dev/null; do
     sleep 5
 done
 echo "  Service found."
-
-# Get public IP for NLB source range restriction
-IP_ADDRESS="$(curl -s https://checkip.amazonaws.com)"
-echo "  Source IP: ${IP_ADDRESS}"
-
-# Generate and apply service patch
-sed "s|\${ip_address}|${IP_ADDRESS}|g" \
-    "${SCRIPT_DIR}/slurm-login-service-patch.yaml.template" \
-    > "${SCRIPT_DIR}/slurm-login-service-patch.yaml"
-
-kubectl patch service slurm-login-slinky -n slurm \
-    --patch-file "${SCRIPT_DIR}/slurm-login-service-patch.yaml"
-echo "  Login service patched with NLB annotations."
-
-###########################
-## Wait for NLB ###########
-###########################
 
 echo ""
 echo "Waiting for NLB endpoint..."

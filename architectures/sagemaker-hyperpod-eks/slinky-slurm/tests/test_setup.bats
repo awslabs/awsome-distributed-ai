@@ -108,6 +108,7 @@ load 'helpers/setup'
         -e "s|\${gpu_gres}|${GPU_GRES}|g" \
         -e "s|\${replicas}|${REPLICAS}|g" \
         -e "s|\${pvc_name}|${PVC_NAME}|g" \
+        -e "s|\${ip_address}|203.0.113.10|g" \
         "${FIXTURE_DIR}/slurm-values.yaml.template" > "${TEST_TEMP_DIR}/slurm-values.yaml"
 
     # No unsubstituted template variables remain
@@ -128,6 +129,7 @@ load 'helpers/setup'
         -e "s|\${gpu_gres}|${GPU_GRES}|g" \
         -e "s|\${replicas}|${REPLICAS}|g" \
         -e "s|\${pvc_name}|${PVC_NAME}|g" \
+        -e "s|\${ip_address}|203.0.113.10|g" \
         "${FIXTURE_DIR}/slurm-values.yaml.template" > "${TEST_TEMP_DIR}/slurm-values.yaml"
 
     run grep 'gpu:h100:8' "${TEST_TEMP_DIR}/slurm-values.yaml"
@@ -171,7 +173,7 @@ load 'helpers/setup'
 
 @test "values template: restores slurm.conf options pruned in chart v1.2.0" {
     for key in AccountingStorageTRES GresTypes JobAcctGatherType ProctrackType \
-               PrologFlags ReturnToService TaskPlugin; do
+               PrologFlags ReturnToService SlurmctldParameters TaskPlugin; do
         run grep "^    ${key}:" "${FIXTURE_DIR}/slurm-values.yaml.template"
         assert_success
     done
@@ -183,6 +185,25 @@ load 'helpers/setup'
     assert_success
     run grep -c 'tag: \*slurmImageTag' "${FIXTURE_DIR}/slurm-values.yaml.template"
     assert_output '4'
+}
+
+@test "values template: login Service is created with its NLB settings" {
+    run grep 'loadBalancerClass: service.k8s.aws/nlb' "${FIXTURE_DIR}/slurm-values.yaml.template"
+    assert_success
+    run grep 'aws-load-balancer-scheme: internet-facing' "${FIXTURE_DIR}/slurm-values.yaml.template"
+    assert_success
+    run grep 'load-balancer-source-ranges: "${ip_address}/32"' "${FIXTURE_DIR}/slurm-values.yaml.template"
+    assert_success
+}
+
+@test "setup.sh: substitutes the login NLB source IP" {
+    run grep -F 's|\${ip_address}|${IP_ADDRESS}|g' "${PROJECT_DIR}/setup.sh"
+    assert_success
+}
+
+@test "setup.sh: CFN FSx lookup uses the resolved resource name prefix" {
+    run grep 'resolve_resource_name_prefix' "${PROJECT_DIR}/setup.sh"
+    assert_success
 }
 
 ###########################

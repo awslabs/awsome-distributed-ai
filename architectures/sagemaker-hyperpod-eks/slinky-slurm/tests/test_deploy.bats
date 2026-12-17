@@ -766,6 +766,7 @@ load 'helpers/setup'
         -e "s|\${gpu_gres}|${GPU_GRES}|g" \
         -e "s|\${replicas}|${REPLICAS}|g" \
         -e "s|\${pvc_name}|${PVC_NAME}|g" \
+        -e "s|\${ip_address}|203.0.113.10|g" \
         "${FIXTURE_DIR}/slurm-values.yaml.template" > "${TEST_TEMP_DIR}/slurm-values.yaml"
 
     # Verify key values were substituted
@@ -799,6 +800,7 @@ load 'helpers/setup'
         -e "s|\${gpu_gres}|${GPU_GRES}|g" \
         -e "s|\${replicas}|${REPLICAS}|g" \
         -e "s|\${pvc_name}|${PVC_NAME}|g" \
+        -e "s|\${ip_address}|203.0.113.10|g" \
         "${FIXTURE_DIR}/slurm-values.yaml.template" > "${TEST_TEMP_DIR}/slurm-values.yaml"
 
     run grep 'ml.p5.48xlarge' "${TEST_TEMP_DIR}/slurm-values.yaml"
@@ -890,33 +892,110 @@ load 'helpers/setup'
 ## resolve_iam_names ######
 ###########################
 
-@test "resolve_iam_names: suffixes all names with the cluster name" {
-    resolve_iam_names "slinky-eks-cluster"
-    [[ "${LB_CONTROLLER_IAM_ROLE_NAME}" == "AmazonEKS_LB_Controller_Role_slinky-eks-cluster" ]]
-    [[ "${LB_CONTROLLER_IAM_POLICY_NAME}" == "AWSLoadBalancerControllerIAMPolicy_slinky-eks-cluster" ]]
-    [[ "${EBS_CSI_IAM_ROLE_NAME}" == "AmazonEKS_EBS_CSI_DriverRole_slinky-eks-cluster" ]]
+@test "resolve_iam_names: suffixes all names with the cluster name and region" {
+    resolve_iam_names "slinky-eks-cluster" "us-west-2"
+    [[ "${LB_CONTROLLER_IAM_ROLE_NAME}" == "AmazonEKS_LB_Controller_Role_slinky-eks-cluster-us-west-2" ]]
+    [[ "${LB_CONTROLLER_IAM_POLICY_NAME}" == "AWSLoadBalancerControllerIAMPolicy_slinky-eks-cluster-us-west-2" ]]
+    [[ "${EBS_CSI_IAM_ROLE_NAME}" == "AmazonEKS_EBS_CSI_DriverRole_slinky-eks-cluster-us-west-2" ]]
 }
 
 @test "resolve_iam_names: different clusters get different names" {
-    resolve_iam_names "cluster-a"
+    resolve_iam_names "cluster-a" "us-west-2"
     local a="${EBS_CSI_IAM_ROLE_NAME}"
-    resolve_iam_names "cluster-b"
+    resolve_iam_names "cluster-b" "us-west-2"
     [[ "${a}" != "${EBS_CSI_IAM_ROLE_NAME}" ]]
 }
 
-@test "resolve_iam_names: truncates names to the 64-character IAM limit" {
-    resolve_iam_names "a-very-long-eks-cluster-name-that-exceeds-the-iam-limit-by-a-lot"
+@test "resolve_iam_names: one cluster name in two regions gets different names" {
+    resolve_iam_names "slinky-eks-cluster" "us-west-2"
+    local lb_role="${LB_CONTROLLER_IAM_ROLE_NAME}" lb_policy="${LB_CONTROLLER_IAM_POLICY_NAME}"
+    local ebs_role="${EBS_CSI_IAM_ROLE_NAME}"
+    resolve_iam_names "slinky-eks-cluster" "us-east-1"
+    [[ "${lb_role}" != "${LB_CONTROLLER_IAM_ROLE_NAME}" ]]
+    [[ "${lb_policy}" != "${LB_CONTROLLER_IAM_POLICY_NAME}" ]]
+    [[ "${ebs_role}" != "${EBS_CSI_IAM_ROLE_NAME}" ]]
+}
+
+@test "resolve_iam_names: truncated names stay unique when only the region digit differs" {
+    local cluster="slinky-hp-eks-123456789012-ap-northeast-1-eks"
+    resolve_iam_names "${cluster}" "ap-northeast-1"
+    local a="${LB_CONTROLLER_IAM_ROLE_NAME}" b="${EBS_CSI_IAM_ROLE_NAME}"
+    resolve_iam_names "${cluster}" "ap-northeast-2"
+    [[ "${a}" != "${LB_CONTROLLER_IAM_ROLE_NAME}" ]]
+    [[ "${b}" != "${EBS_CSI_IAM_ROLE_NAME}" ]]
+}
+
+@test "resolve_iam_names: roles fit 64 characters and the policy fits 128" {
+    resolve_iam_names "a-very-long-eks-cluster-name-that-exceeds-the-iam-limit-by-a-lot" "ap-southeast-2"
     [[ ${#LB_CONTROLLER_IAM_ROLE_NAME} -le 64 ]]
-    [[ ${#LB_CONTROLLER_IAM_POLICY_NAME} -le 64 ]]
+    [[ ${#LB_CONTROLLER_IAM_POLICY_NAME} -le 128 ]]
     [[ ${#EBS_CSI_IAM_ROLE_NAME} -le 64 ]]
 }
 
 @test "resolve_iam_names: replaces characters IAM does not allow" {
-    resolve_iam_names "my cluster/name"
-    [[ "${EBS_CSI_IAM_ROLE_NAME}" == "AmazonEKS_EBS_CSI_DriverRole_my-cluster-name" ]]
+    resolve_iam_names "my cluster/name" "us-west-2"
+    [[ "${EBS_CSI_IAM_ROLE_NAME}" == "AmazonEKS_EBS_CSI_DriverRole_my-cluster-name-us-west-2" ]]
 }
 
 @test "resolve_iam_names: fails on empty cluster name" {
-    run resolve_iam_names ""
+    run resolve_iam_names "" "us-west-2"
     assert_failure
+}
+
+@test "resolve_iam_names: fails on empty region" {
+    run resolve_iam_names "slinky-eks-cluster" ""
+    assert_failure
+}
+
+###########################
+## resource name prefix ###
+###########################
+
+@test "resolve_resource_name_prefix: appends account ID and region" {
+    resolve_resource_name_prefix "slinky-hp-eks" "123456789012" "us-west-2"
+    assert_equal "${RESOURCE_NAME_PREFIX}" "slinky-hp-eks-123456789012-us-west-2"
+}
+
+@test "resolve_resource_name_prefix: is idempotent" {
+    resolve_resource_name_prefix "slinky-hp-eks-123456789012-us-west-2" "123456789012" "us-west-2"
+    assert_equal "${RESOURCE_NAME_PREFIX}" "slinky-hp-eks-123456789012-us-west-2"
+}
+
+@test "resolve_resource_name_prefix: fails on missing account ID" {
+    run resolve_resource_name_prefix "slinky-hp-eks" "" "us-west-2"
+    assert_failure
+}
+
+@test "resolve_resource_name_prefix: S3 bucket names stay within 63 characters" {
+    resolve_resource_name_prefix "slinky-hp-eks" "123456789012" "ap-southeast-5"
+    local bucket="${RESOURCE_NAME_PREFIX}-bucket"
+    [[ ${#bucket} -le 63 ]]
+}
+
+@test "resolve_cfn_params: substitutes ResourceNamePrefix when given" {
+    run resolve_cfn_params "${FIXTURE_DIR}/params.json" "usw2-az1,usw2-az2" "usw2-az2" \
+        "ml.g5.8xlarge" 4 "" "slinky-hp-eks-123456789012-us-west-2"
+    assert_success
+    local value
+    value=$(echo "${output}" | jq -r '.[] | select(.ParameterKey == "ResourceNamePrefix") | .ParameterValue')
+    assert_equal "${value}" "slinky-hp-eks-123456789012-us-west-2"
+}
+
+@test "resolve_cfn_params: keeps ResourceNamePrefix when not given" {
+    run resolve_cfn_params "${FIXTURE_DIR}/params.json" "usw2-az1,usw2-az2" "usw2-az2" \
+        "ml.g5.8xlarge" 4
+    assert_success
+    local value
+    value=$(echo "${output}" | jq -r '.[] | select(.ParameterKey == "ResourceNamePrefix") | .ParameterValue')
+    assert_equal "${value}" "slinky-hp-eks"
+}
+
+@test "deploy.sh: writes RESOURCE_NAME_PREFIX to env_vars.sh" {
+    run grep 'export RESOURCE_NAME_PREFIX=' "${PROJECT_DIR}/deploy.sh"
+    assert_success
+}
+
+@test "deploy.sh: reuses the ResourceNamePrefix of an existing stack" {
+    run grep "Parameters\[?ParameterKey=='ResourceNamePrefix'\]" "${PROJECT_DIR}/deploy.sh"
+    assert_success
 }

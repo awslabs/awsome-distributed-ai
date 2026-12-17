@@ -109,8 +109,8 @@ load 'helpers/setup'
     assert_failure
 }
 
-@test "install.sh: derives IAM names from EKS_CLUSTER_NAME" {
-    run grep 'resolve_iam_names "${EKS_CLUSTER_NAME}"' "${PROJECT_DIR}/install.sh"
+@test "install.sh: derives IAM names from EKS_CLUSTER_NAME and AWS_REGION" {
+    run grep 'resolve_iam_names "${EKS_CLUSTER_NAME}" "${AWS_REGION}"' "${PROJECT_DIR}/install.sh"
     assert_success
 }
 
@@ -372,6 +372,8 @@ load 'helpers/setup'
 ###########################
 
 @test "entrypoint scripts are committed as executable" {
+    git -C "${PROJECT_DIR}" rev-parse --is-inside-work-tree &>/dev/null \
+        || skip "not a git checkout"
     for script in deploy.sh install.sh setup.sh destroy.sh; do
         run git -C "${PROJECT_DIR}" ls-files -s "${script}"
         assert_success
@@ -386,4 +388,17 @@ load 'helpers/setup'
     assert_failure
     run grep 'kubectl get service slurm-login-slinky -n slurm' "${PROJECT_DIR}/install.sh"
     assert_success
+}
+
+@test "install.sh: does not patch the login Service after the chart creates it" {
+    # Patching NLB annotations in afterwards replaced the first NLB and left the
+    # operator failing on the webhook-set spec.loadBalancerClass.
+    run grep -E 'kubectl patch service|slurm-login-service-patch' "${PROJECT_DIR}/install.sh"
+    assert_failure
+}
+
+@test "install.sh: only deletes a NodeSet CRD that lacks v1beta1" {
+    run grep -A6 'kubectl get crd nodesets.slinky.slurm.net &>/dev/null' "${PROJECT_DIR}/install.sh"
+    assert_success
+    assert_output --partial 'v1beta1'
 }

@@ -100,8 +100,8 @@ load 'helpers/setup'
     assert_failure
 }
 
-@test "destroy.sh: derives IAM names from EKS_CLUSTER_NAME" {
-    run grep 'resolve_iam_names "${EKS_CLUSTER_NAME}"' "${PROJECT_DIR}/destroy.sh"
+@test "destroy.sh: derives IAM names from EKS_CLUSTER_NAME and AWS_REGION" {
+    run grep 'resolve_iam_names "${EKS_CLUSTER_NAME}" "${AWS_REGION}"' "${PROJECT_DIR}/destroy.sh"
     assert_success
 }
 
@@ -145,4 +145,34 @@ load 'helpers/setup'
     run grep -A2 'WARNING.*EKS_CLUSTER_NAME.*LB Controller' "${PROJECT_DIR}/destroy.sh"
     assert_success
     assert_output --partial "manual deletion"
+}
+
+###########################
+## BYO cluster / skip IAM #
+###########################
+
+@test "destroy.sh: --help mentions --cluster-name and --skip-iam" {
+    run bash "${PROJECT_DIR}/destroy.sh" --help
+    assert_success
+    assert_output --partial "--cluster-name"
+    assert_output --partial "--skip-iam"
+}
+
+@test "destroy.sh: --cluster-name overrides EKS_CLUSTER_NAME" {
+    run grep -A1 'if \[\[ -n "${CLUSTER_NAME_OVERRIDE}" \]\]' "${PROJECT_DIR}/destroy.sh"
+    assert_success
+    assert_output --partial 'EKS_CLUSTER_NAME="${CLUSTER_NAME_OVERRIDE}"'
+}
+
+@test "destroy.sh: missing cluster name warning says how to fix it" {
+    run grep 'rerun with --cluster-name' "${PROJECT_DIR}/destroy.sh"
+    assert_success
+}
+
+@test "destroy.sh: skipping IAM does not clear AWS_ACCOUNT_ID" {
+    # AWS_ACCOUNT_ID also drives the preserved S3 bucket message.
+    run grep -E '^[[:space:]]*AWS_ACCOUNT_ID=""' "${PROJECT_DIR}/destroy.sh"
+    assert_success
+    assert_line --index 0 --partial 'AWS_ACCOUNT_ID=""'
+    [[ "${#lines[@]}" -eq 1 ]]
 }
