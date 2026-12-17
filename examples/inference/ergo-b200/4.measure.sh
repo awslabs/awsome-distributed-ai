@@ -95,8 +95,8 @@ SEED_BASE=${MEASURE_SEED_BASE:-$(date +%s)}
 positive_int MEASURE_SEED_BASE "$SEED_BASE"
 ROUTER_WAIT_S=${MEASURE_ROUTER_WAIT_S:-600}
 positive_int MEASURE_ROUTER_WAIT_S "$ROUTER_WAIT_S"
-AIPERF_VERSION=$(sed -n 's/^aiperf==\([^ ]*\).*/\1/p' "$M/requirements.txt")
-[ -n "$AIPERF_VERSION" ] || die "no aiperf== line in $M/requirements.txt"
+AIPERF_VERSION=$(sed -n 's#^ *image: nvcr.io/nvidia/ai-dynamo/aiperf:\([^@]*\)@sha256:.*#\1#p' "$M/aiperf-job.yaml")
+[ -n "$AIPERF_VERSION" ] || die "no AIPerf image with a tag and a digest in $M/aiperf-job.yaml"
 
 # One run per namespace: creating the lock is atomic, and a second run is refused until the first
 # one's trap deletes it.
@@ -153,7 +153,7 @@ if [ "$layout" = pd ]; then
 fi
 
 k delete configmap ergo-harness --ignore-not-found > /dev/null
-k create configmap ergo-harness --from-file="$M/requirements.txt" --from-file="$M/router_probe.py" > /dev/null
+k create configmap ergo-harness --from-file="$M/router_probe.py" > /dev/null
 export JOB_NAME=$name
 export ROUTER_URL=http://ergo-b200-router:30080 TOKENIZER_MODEL=/models/$MODEL_NAME
 export RATES="$rates" DURATION_S="$duration" ISL OSL WARMUP_COUNT SEED_BASE
@@ -233,7 +233,8 @@ if [ "$phase" = Running ]; then
             echo "4.measure.sh: could not extract $out/results.tgz" >&2
         fi
     else
-        echo "4.measure.sh: could not copy /results out of $pod" >&2
+        echo "4.measure.sh: could not copy /results out of $pod; kept Job $run while its pod waits (up to an hour): kubectl -n $NAMESPACE exec $pod -- tar -C /results -czf - . > $out/results.tgz, then kubectl -n $NAMESPACE delete job $run" >&2
+        run=
     fi
 else
     echo "4.measure.sh: the Job's pod is ${phase:-gone}; there are no results to copy" >&2

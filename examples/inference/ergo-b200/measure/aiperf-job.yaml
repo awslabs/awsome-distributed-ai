@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: MIT-0
 #
 # The measurement Job, rendered by ../4.measure.sh with envsubst over its own variable list. It
-# installs NVIDIA AIPerf from the hash-locked requirements.txt and runs one AIPerf invocation per
-# rate of RATES against the router. Besides the load it reads only the router's /metrics, to wait
+# runs NVIDIA's AIPerf image, pinned by digest, as a non-root user, one AIPerf invocation per rate
+# of RATES against the router. Besides the load it reads only the router's /metrics, to wait
 # until the router counts every engine, and it decides nothing about the run. ../4.measure.sh copies
 # /results out, reads the EFA counters and the pods around it, and runs postprocess.py and
 # verdict.py.
@@ -40,10 +40,13 @@ spec:
       tolerations: ${TOLERATIONS}
       containers:
       - name: aiperf
-        image: python:3.12.12-slim-bookworm@sha256:593bd06efe90efa80dc4eee3948be7c0fde4134606dd40d8dd8dbcade98e669c
+        # NVIDIA's AIPerf image; 4.measure.sh reads the pinned AIPerf version from its tag.
+        image: nvcr.io/nvidia/ai-dynamo/aiperf:0.15.0@sha256:d35c5ca78e2a5b7be83410ac78b6a21948cbf0d0859239f1deb4a678f20bde4c
         imagePullPolicy: IfNotPresent
-        # Root only to install its packages at start; no capability, no escalation.
         securityContext:
+          runAsNonRoot: true
+          runAsUser: 1000
+          runAsGroup: 1000
           allowPrivilegeEscalation: false
           seccompProfile:
             type: RuntimeDefault
@@ -91,8 +94,6 @@ spec:
         - |
           set -uo pipefail
           mkdir -p /results
-          python3 -m pip install --no-cache-dir -q --require-hashes -r /harness-src/requirements.txt \
-            || { echo "[aiperf-job] ABORT pip install failed"; exit 1; }
           # The router must count every serving engine and answer a completion before the first rate.
           why=$(python3 /harness-src/router_probe.py --router-url "$ROUTER_URL" --model "$SERVED_MODEL_NAME" \
                   --expected-workers "$EXPECTED_WORKERS" --wait-s "$ROUTER_WAIT_S") \

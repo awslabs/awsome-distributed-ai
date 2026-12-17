@@ -236,8 +236,10 @@ def main():
         cat("STUB_NODE_FILE")
         return 0
 
-    # 7. The Job's own pod: has it started, what is its name.
-    if "pod" in rest and "get" in rest and any(tok.startswith("job-name=") for tok in rest):
+    # 7. The Job's own pod: has it started, what is its name, and its phase,
+    #    asked by label or by the name answered here.
+    if "pod" in rest and "get" in rest and (
+            any(tok.startswith("job-name=") for tok in rest) or "stub-job-pod" in rest):
         jsonpath = value_after(rest, "-o") or ""
         if "metadata.name" in jsonpath:
             sys.stdout.write("stub-job-pod")
@@ -245,7 +247,7 @@ def main():
             sys.stdout.write(os.environ.get("STUB_JOB_POD_PHASE", "Running"))
         return 0
 
-    # 8. The ergo-harness ConfigMap (requirements.txt / router_probe.py mount).
+    # 8. The ergo-harness ConfigMap (router_probe.py mount).
     if "configmap" in rest and "ergo-harness" in rest:
         if "create" in rest and os.environ.get("STUB_HARNESS_CONFIGMAP_CREATE_FAIL") == "1":
             # A bare kubectl failure with no `|| die` around it in the
@@ -529,6 +531,25 @@ class JobAbortTests(MeasureScriptHarness):
         self.assertEqual(result.returncode, 2)
         self.assertIn("the Job ran no rate: second reason", result.stderr)
         self.assertNotIn("first reason", result.stderr)
+
+
+class CopyFailureTests(MeasureScriptHarness):
+    """When /results cannot be copied out of the Job's pod, the Job is kept,
+    since deleting it would delete the only copy of rates that finished, and
+    the message names the commands that copy it and then delete it. The stub
+    kubectl's `exec` always fails, so every copy attempt fails here."""
+
+    def test_a_failed_copy_keeps_the_job_and_names_how_to_copy_and_delete_it(self):
+        result = self.run_script(extra_env={"STUB_JOB_LOG": "[aiperf-job] DONE rc=0\n"})
+        self.assertIn("could not copy /results out of stub-job-pod; kept Job", result.stderr)
+        self.assertIn("kubectl -n test-ns exec stub-job-pod -- tar -C /results -czf - .", result.stderr)
+        self.assertFalse(self.was_called("delete", "job", "--wait=false"))
+
+    def test_a_job_that_ran_no_rate_is_deleted(self):
+        # The converse: with nothing measured there is nothing to keep, and
+        # the trap deletes the Job as before.
+        self.run_script(extra_env={"STUB_JOB_LOG": "[aiperf-job] ABORT router has not registered\n"})
+        self.assertTrue(self.was_called("delete", "job", "--wait=false"))
 
 
 class LockTrapTests(MeasureScriptHarness):
