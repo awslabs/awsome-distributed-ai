@@ -25,7 +25,7 @@ This example is a directory of its own, not an extension of the use case, for th
 1. **A router in front of any layout.** The use case pairs two fixed layouts (two unified replicas behind a round-robin Service, and one prefill and one decode worker). Here one router discovers the engines by label, so one template serves agg and PD at any replica count across nodes, and a layout change is one `./3.deploy.sh apply`.
 2. **Two engines behind one deploy interface, from one model and one instance type.** SGLang and vLLM (in a later change) are deployed by the same scripts for Amazon Ergo on `p6-b200.48xlarge`, which fixes the model-specific pieces (the image pins, the MoE backend, the KV cache sizing) to one tested combination instead of a parameter of the lab.
 3. **Two routers behind the same labels.** sgl-router here, llm-d's endpoint picker in a later change, both selecting the same engine labels, so an engine template does not change with the router.
-4. **Measurement inside the cluster, from NVIDIA AIPerf.** The use case drives the load from a workstation with its own open-loop client. Here NVIDIA AIPerf 0.15.0 runs as a Job inside the cluster, with a prompt of its own for every call; every call it makes is counted with its failure kind, a snapshot of the engine and router pods before and after the run catches a pod that changed during it, and for PD the EFA RDMA byte counters of the prefill engines' nodes show that the KV cache crossed EFA. [`measure/README.md`](measure/README.md) says how a run is decided.
+4. **Measurement inside the cluster, from NVIDIA AIPerf.** The use case drives the load from outside the cluster with its own open-loop client. Here NVIDIA AIPerf 0.15.0 runs as a Job inside the cluster, with a prompt of its own for every call; every call it makes is counted with its failure kind, a snapshot of the engine and router pods before and after the run catches a pod that changed during it, and for PD the EFA RDMA byte counters of the prefill engines' nodes show that the KV cache crossed EFA. [`measure/README.md`](measure/README.md) says how a run is decided.
 5. **Per-role KV cache sizing after CUDA-graph capture.** Each engine sizes its KV pool from the memory left after it has captured its CUDA graphs (see [Memory](#memory)), which a decode engine of Ergo needs to start at all at a fraction that leaves room for the other roles.
 
 `sglang/dsv41flash-pd-autodiscovery` shares the engine, the instance type and the router discovery, and its manifests scale prefill and decode independently. It is not extended either, because what this example adds sits outside its manifests: an agg layout from the same template, a choice of `TP_SIZE`, an `apply` that checks the layout fits on the given nodes before it replaces anything and fails with the scheduler's reason, the KV cache sizing per role, and the measurement with its EFA check. Adding these to it would give that directory the scripts of this one.
@@ -61,7 +61,7 @@ Not covered:
 
 | File | What |
 |---|---|
-| [`0.preflight.sh`](0.preflight.sh) | Checks that the cluster has Ready nodes with the GPUs and EFA devices, and that this machine has the tools |
+| [`0.preflight.sh`](0.preflight.sh) | Checks that the cluster has Ready nodes with the GPUs and EFA devices, and that the client has the tools |
 | [`1.build-image.sh`](1.build-image.sh) | Builds the engine image for `ENGINE` and pushes it to ECR; prints the image by digest |
 | [`2.stage-model.sh`](2.stage-model.sh), [`model/`](model) | Copies the checkpoint from S3 to each node's instance-store NVMe once, with a DaemonSet |
 | [`3.deploy.sh`](3.deploy.sh) | Renders and applies the layout in the environment: `render` or `apply` |
@@ -86,7 +86,7 @@ The cluster has to provide the pieces in the table. A cluster created from [`arc
 | Egress from the pods to Docker Hub and PyPI | The harness Job of step 4 runs the `python` image from Docker Hub, by digest, and installs its Python packages, each pinned by hash, when it starts | Yes, through the NAT gateway | Allow both, or mirror the image and PyPI |
 | The namespace admits `hostPath` volumes, and for `./4.measure.sh` on a PD layout also `hostNetwork` | The engines, the router, the stager and the harness read the weights from `NVME_HOST_PATH`; the EFA counter readers run on the host network, the only network namespace in which a pod sees the devices' `hw_counters`. Both are outside the Pod Security Standards `baseline` level | Yes, unless the namespace carries a `pod-security.kubernetes.io/enforce` label | Label the namespace `pod-security.kubernetes.io/enforce=privileged`, or exempt it from your admission policy |
 
-On your machine: `kubectl` for the cluster, the AWS CLI, `envsubst` (GNU gettext), and Docker for step 1. The commands below run from this directory.
+On the client, the machine you run the commands below from: `kubectl` for the cluster, the AWS CLI, `envsubst` (GNU gettext), and Docker for step 1. The commands below run from this directory.
 
 The steps need these Kubernetes permissions, where apply means get, create and patch, and delete by label means list and delete. Everything except reading nodes is inside `NAMESPACE`: the built-in `admin` ClusterRole bound in the namespace covers steps 3 to 5, and reading nodes, which is cluster-scoped, is needed by step 0 and is optional in steps 3 and 4. Without it, step 0 reports that one check as FAIL and the other checks still run. Step 3 creates a Role for the router (get, list and watch on pods, Services and EndpointSlices), and Kubernetes lets a user create a Role only with permissions the user holds or with escalate on Roles, and bind it only with those permissions or with bind on that Role.
 
@@ -127,7 +127,7 @@ kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -
 
 Every script passes `NAMESPACE` to each `kubectl` call itself and never changes your kubeconfig's current context. Use a namespace of its own: `./5.cleanup.sh` removes everything in it that carries this example's labels. If Karpenter provisions the GPU nodes, give its NodePool a limit of the number of nodes you mean to use: engines that wait for GPUs are Pending pods, and Karpenter would launch nodes for them that have no staged weights.
 
-**0. Preflight.** Checks that the API server answers, that you may create Deployments in `NAMESPACE`, that at least one node of the type is Ready with 8 GPUs and 8 EFA devices, and that the tools are on this machine:
+**0. Preflight.** Checks that the API server answers, that you may create Deployments in `NAMESPACE`, that at least one node of the type is Ready with 8 GPUs and 8 EFA devices, and that the tools are on the client:
 
 ```bash
 ./0.preflight.sh "$INSTANCE_TYPE" 8 8 envsubst aws docker
