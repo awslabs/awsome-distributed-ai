@@ -95,6 +95,24 @@ observability (AMP + AMG) enabled.
 | `ReturnToService=2` | Checked in review: after `state=down`, killing slurmd inside the running pod (container restart) returned the node to `idle` 2 s after slurmd registered, with no admin action. Deleting the worker pod does not test this setting: the operator drains the node and resumes it itself. |
 | Observability | add-on ACTIVE (with #1408); AMP has `DCGM_FI_DEV_GPU_UTIL` for both slurmd pods (peak 100%) and EFA tx counters (~681 GB per node during runs); AMG workspace with 5 dashboards |
 
+### Review-fix validation (CloudFormation)
+
+**Environment:** SageMaker HyperPod (EKS), CloudFormation
+(`deploy.sh --infra cfn`), `ap-northeast-1` / `apne1-az1`, Kubernetes
+1.35.2, 2× `ml.g6e.16xlarge` (1× L40S, 1 EFA each) + 2× `ml.m5.4xlarge`.
+
+| Check | Result |
+|-------|--------|
+| `ResourceNamePrefix` | `slinky-hp-eks-<account>-ap-northeast-1`; both S3 buckets, FSx Name tag and EKS cluster carry it; recorded in `env_vars.sh`; `setup.sh` found FSx by it |
+| Image build (CodeBuild, CloudFormation) | `dlc-slurmd:26.05.6-ubuntu24.04` SUCCEEDED |
+| IAM names | Cluster name is now long enough to exercise truncation: roles `…_slinky-hp-eks-<account>-<checksum>` (≤64), policy keeps the full `<cluster>-<region>` suffix |
+| Login NLB | One NLB, created internet-facing with `loadBalancerClass: service.k8s.aws/nlb`; the hostname `install.sh` printed is the one SSH used; 0 operator `loadBalancerClass` / `Failed "Service"` errors |
+| Cluster | `slinky* up infinite 2 idle slinky-[0-1]`; `srun -N2 --gres=gpu:1 nvidia-smi -L` shows an L40S on each; `/fsx` 1.2T mounted |
+| `slurm.conf` | `SlurmctldParameters = enable_configless,enable_stepmgr,reconfig_on_restart`; `GresTypes = gpu`; `ReturnToService = 2` |
+| sshd | key login OK; password: `Permission denied (publickey)` |
+| `install.sh --skip-setup` rerun | exit 0; NodeSet CRD (`v1beta1`), NodeSet and both worker pods kept (ages unchanged) |
+| `destroy.sh` | stack deleted; the three cluster-scoped IAM resources deleted; pre-existing `*_slinky` roles untouched; ECR repo and build bucket preserved |
+
 ## Known Limitations
 
 - **GPU device isolation.** The operator-generated `cgroup.conf` sets only

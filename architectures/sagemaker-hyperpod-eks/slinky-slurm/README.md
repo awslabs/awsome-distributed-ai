@@ -52,7 +52,8 @@ FSx for OpenZFS has proven optimal to avoid IOPS saturation with many small file
 ### Release Notes
 
 This version (Slurm operator v1.3.0) was tested end to end on 2 `ml.g5.8xlarge` instances
-(1 A10G Tensor Core GPU and 1 EFA each), with both the CloudFormation and Terraform paths.
+(1 A10G Tensor Core GPU and 1 EFA each) with the Terraform path, and on 2 `ml.g6e.16xlarge`
+instances (1 L40S GPU and 1 EFA each) with the CloudFormation path.
 Earlier releases of this sample were also tested on 4 `ml.g5.8xlarge` instances and on
 2 `ml.p5.48xlarge` instances (8 H100 Tensor Core GPUs each) with EFAv2; the p5 profile has
 not been re-validated with v1.3.0. See
