@@ -15,7 +15,7 @@
 # never needs a Hugging Face download. It requests no GPU and no EFA device.
 ---
 # Entry point: clients talk to ergo-b200-router:30080. The measurement Job
-# (../../measure/harness-job.yaml) takes this URL as its only router-specific
+# (../../measure/aiperf-job.yaml) takes this URL as its only router-specific
 # value.
 apiVersion: v1
 kind: Service
