@@ -61,7 +61,7 @@ def run_main(main, argv):
 
 
 def pod(name, uid, node=None, role=None, phase="Running", containers=None, terminating=False,
-        ready=True, no_ready_condition=False):
+        ready=True, no_ready_condition=False, http_port=None):
     """A pod as `kubectl get pods -o json` would report it.
 
     `terminating=True` sets `metadata.deletionTimestamp` (revision 2:
@@ -78,7 +78,8 @@ def pod(name, uid, node=None, role=None, phase="Running", containers=None, termi
     conditions = [] if no_ready_condition else [{"type": "Ready", "status": "True" if ready else "False"}]
     return {
         "metadata": metadata,
-        "spec": {"nodeName": node},
+        "spec": {"nodeName": node, **({"containers": [{"name": "engine", "ports": [{"name": "http", "containerPort": http_port}]}]}
+                                       if http_port else {})},
         "status": {
             "phase": phase,
             "containerStatuses": [
@@ -125,14 +126,23 @@ class SnapshotKubectl:
     entry per selector actually used (engine and router).
     """
 
-    def __init__(self, pods_by_selector, node_response, deployment_response):
+    def __init__(self, pods_by_selector, node_response, deployment_response, metrics_by_pod=None):
         self.pods_by_selector = pods_by_selector
+        # `get --raw .../pods/<name>:<port>/proxy/metrics`: the text to return, or an exception to raise.
+        self.metrics_by_pod = metrics_by_pod or {}
         self.node_response = node_response
         self.deployment_response = deployment_response
         self.calls = []
 
     def __call__(self, *args):
         self.calls.append(args)
+        if "--raw" in args:
+            path = args[args.index("--raw") + 1]
+            name = path.split("/pods/", 1)[1].split(":", 1)[0]
+            value = self.metrics_by_pod.get(name, subprocess.CalledProcessError(1, ["kubectl"], stderr="not found"))
+            if isinstance(value, BaseException):
+                raise value
+            return value
         if "get" in args and ("pods" in args or "po" in args):
             for selector, doc in self.pods_by_selector.items():
                 if selector in args:

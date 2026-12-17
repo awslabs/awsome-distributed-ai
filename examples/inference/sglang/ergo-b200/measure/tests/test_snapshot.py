@@ -15,7 +15,9 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+import kube
 import snapshot
 
 from _support import (
@@ -213,6 +215,7 @@ class PodRecordTests(unittest.TestCase):
         self.assertEqual(record, {
             "uid": "u1", "node": "n1", "role": "prefill", "phase": "Running",
             "terminating": False, "ready": True, "containers": {"engine": 2}, "trace_endpoint": "",
+            "http_port": None,
         })
 
     def test_a_pod_with_no_role_label_has_role_none(self):
@@ -686,3 +689,77 @@ class TraceEndpointTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+METRICS = """# HELP sglang:num_requests_total Number of requests processed.
+# TYPE sglang:num_requests_total counter
+sglang:num_requests_total{engine_type="prefill",is_streaming="false",model_name="amazon-ergo"} 4.0
+sglang:num_requests_total{engine_type="prefill",is_streaming="true",model_name="amazon-ergo"} 214.0
+sglang:num_requests_running{engine_type="prefill",model_name="amazon-ergo"} 3.0
+"""
+
+
+def run_take_served(metrics_by_pod, pods=None):
+    pods = pods or pods_list(pod("prefill-0", "u1", node="n1", role="prefill", http_port=30000),
+                             pod("decode-0", "u2", node="n2", role="decode", http_port=30000))
+    fake = SnapshotKubectl(pods_by_selector={POD_SEL: pods, ROUTER_SEL: pods_list()}, node_response=node_list(),
+                           deployment_response=deployments_list(deployment("sgl-router", [])), metrics_by_pod=metrics_by_pod)
+    with tempfile.TemporaryDirectory() as d:
+        out = Path(d) / "snapshot.json"
+        with patched_kubectl(snapshot, fake):
+            status, _stdout, _stderr = run_main(snapshot.main, take_argv(out))
+        return status, json.loads(out.read_text()), fake
+
+
+class ServedRequestsTests(unittest.TestCase):
+    """`take` records, for each serving engine, the sum of every sglang:num_requests_total series on
+    its /metrics, read through the pod proxy on its http port; `compare` reports the difference."""
+
+    def test_take_sums_every_series_of_the_counter_and_ignores_other_metrics(self):
+        status, doc, fake = run_take_served({"prefill-0": METRICS, "decode-0": METRICS})
+        self.assertEqual(status, 0)
+        self.assertEqual(doc["pods"]["prefill-0"]["served"], 218)
+        self.assertIsNone(doc["pods"]["prefill-0"]["served_error"])
+        raw = [c for c in fake.calls if "--raw" in c]
+        self.assertIn("/api/v1/namespaces/ergo/pods/prefill-0:30000/proxy/metrics", raw[0])
+
+    def test_an_unreadable_metrics_page_is_recorded_not_raised(self):
+        with mock.patch.object(kube.time, "sleep", lambda _s: None):
+            status, doc, _ = run_take_served({"prefill-0": METRICS})
+        self.assertEqual(status, 0)
+        self.assertIsNone(doc["pods"]["decode-0"]["served"])
+        self.assertIn("not found", doc["pods"]["decode-0"]["served_error"])
+
+    def test_a_page_without_the_counter_is_an_error(self):
+        status, doc, _ = run_take_served({"prefill-0": METRICS, "decode-0": "sglang:num_requests_running 1\n"})
+        self.assertIsNone(doc["pods"]["decode-0"]["served"])
+        self.assertIn("not exported", doc["pods"]["decode-0"]["served_error"])
+
+    def test_a_pod_without_an_http_port_is_an_error_and_is_not_asked(self):
+        pods = pods_list(pod("agg-0", "u1", node="n1", role="agg"))
+        status, doc, fake = run_take_served({}, pods=pods)
+        self.assertEqual(doc["pods"]["agg-0"]["served_error"], "no containerPort named http")
+        self.assertFalse([c for c in fake.calls if "--raw" in c])
+
+    def snap(self, served, uid="u1", ready=True):
+        return {"pods": {"prefill-0": {"role": "prefill", "uid": uid, "phase": "Running", "terminating": False, "ready": ready,
+                                       "containers": {}, "served": served, "served_error": None if served is not None else "x"}},
+                "router_pods": {}, "router": {"deployment": "r", "args": [], "image": "i"}}
+
+    def test_compare_reports_the_difference_of_each_engine_serving_before(self):
+        result = snapshot.compare(self.snap(10), self.snap(42))
+        self.assertEqual(result["served"]["prefill-0"], {"role": "prefill", "before": 10, "after": 42, "delta": 32, "error": None})
+
+    def test_a_replaced_pod_has_no_difference(self):
+        result = snapshot.compare(self.snap(10), self.snap(3, uid="u9"))
+        self.assertIsNone(result["served"]["prefill-0"]["delta"])
+        self.assertEqual(result["served"]["prefill-0"]["error"], "pod replaced or gone")
+
+    def test_a_missing_count_has_no_difference_and_keeps_its_error(self):
+        result = snapshot.compare(self.snap(10), self.snap(None))
+        self.assertIsNone(result["served"]["prefill-0"]["delta"])
+        self.assertEqual(result["served"]["prefill-0"]["error"], "x")
+
+    def test_a_pod_not_serving_before_is_not_counted(self):
+        result = snapshot.compare(self.snap(10, ready=False), self.snap(42))
+        self.assertEqual(result["served"], {})

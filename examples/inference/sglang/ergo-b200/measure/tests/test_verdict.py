@@ -37,8 +37,20 @@ def postprocess_doc(rate_items):
     return {"pinned_aiperf_version": "0.15.0", "stream_idle_timeout_s": 180, "rates": dict(rate_items)}
 
 
-def compare_doc(ok, problems=()):
-    return {"ok": ok, "problems": list(problems)}
+def compare_doc(ok, problems=(), served=None):
+    doc = {"ok": ok, "problems": list(problems)}
+    if served is not None:
+        doc["served"] = served
+    return doc
+
+
+def served_doc(deltas):
+    """snapshot-compare.json's "served": `deltas` maps each pod to (role, delta)."""
+    return {pod: {"role": role, "before": 0, "after": delta, "delta": delta, "error": None if delta is not None else "no count"}
+            for pod, (role, delta) in deltas.items()}
+
+
+SERVED_PD = served_doc({"prefill-0": ("prefill", 2), "decode-0": ("decode", 2)})
 
 
 def transport_doc(status, reason=None):
@@ -350,9 +362,9 @@ class TraceJoinTests(VerdictHarness):
     """When a serving engine of snapshot-before.json has a trace endpoint, every successful call
     must have a span from each serving role, each from a pod that was serving that role."""
 
-    def run_traced(self, rids=JOINED, before=None, trace=..., calls=None, succeeded=2):
+    def run_traced(self, rids=JOINED, before=None, trace=..., calls=None, succeeded=2, served=SERVED_PD):
         postprocess = self.write("postprocess.json", postprocess_doc([("1", rate_record(invalid=False, extra={"succeeded": succeeded}))]))
-        compare = self.write("snapshot-compare.json", compare_doc(ok=True))
+        compare = self.write("snapshot-compare.json", compare_doc(ok=True, served=served))
         transport = self.write("verify-transport.json", transport_doc("VALIDATED"))
         before_path = self.write("snapshot-before.json", before if before is not None else snapshot_before())
         argv_extra = ["--snapshot-before", str(before_path)]
@@ -466,10 +478,66 @@ class TraceJoinTests(VerdictHarness):
     def test_agg_needs_only_the_agg_role(self):
         before = snapshot_before(pods=(("agg-0", "agg"),))
         rids = {"a": [["sglang-agg", "agg-0"]], "b": [["sglang-agg", "agg-0"]]}
-        status, doc = self.run_traced(rids, before=before)
+        status, doc = self.run_traced(rids, before=before, served=served_doc({"agg-0": ("agg", 2)}))
         self.assertEqual(status, 0, doc["reasons"])
         self.assertEqual(doc["trace"]["roles"], ["agg"])
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ServedCheckTests(VerdictHarness):
+    """Given --snapshot-before, every engine serving in it must have finished at least one request
+    between the two snapshots, by snapshot-compare.json's "served"."""
+
+    def run_served(self, served=SERVED_PD, before=..., layout="pd", give_before=True):
+        postprocess = self.write("postprocess.json", postprocess_doc([("1", rate_record(invalid=False))]))
+        compare = self.write("snapshot-compare.json", compare_doc(ok=True, served=served))
+        transport = self.write("verify-transport.json", transport_doc("VALIDATED"))
+        argv = ["--layout", layout, "--mode", "full", "--job-done", "1", "--postprocess", str(postprocess),
+                "--snapshot-compare", str(compare), "--verify-transport", str(transport), "--output", str(self.dir / "v.json")]
+        if give_before:
+            before_doc = snapshot_before(endpoint="") if before is ... else before
+            path = self.write("snapshot-before.json", before_doc) if before_doc is not None else self.dir / "none.json"
+            argv += ["--snapshot-before", str(path)]
+        status, _stdout, _stderr = run_main(verdict.main, argv)
+        return status, json.loads((self.dir / "v.json").read_text())
+
+    def test_every_engine_that_served_passes_and_the_counts_are_reported(self):
+        status, doc = self.run_served()
+        self.assertEqual(status, 0, doc["reasons"])
+        self.assertEqual(doc["served"]["per_pod"], {"decode-0": 2, "prefill-0": 2})
+        self.assertEqual(doc["served"]["by_role"], {"decode": 2, "prefill": 2})
+
+    def test_an_engine_that_finished_no_request_fails(self):
+        status, doc = self.run_served(served_doc({"prefill-0": ("prefill", 0), "decode-0": ("decode", 2)}))
+        self.assertEqual(status, 1)
+        self.assertIn("engine_idle", doc["reasons"])
+        self.assertEqual(doc["served"]["idle"], ["prefill-0"])
+
+    def test_an_engine_with_no_count_fails(self):
+        status, doc = self.run_served(served_doc({"prefill-0": ("prefill", None), "decode-0": ("decode", 2)}))
+        self.assertIn("served_count_missing", doc["reasons"])
+        self.assertEqual(doc["served"]["unread"][0]["pod"], "prefill-0")
+
+    def test_an_engine_absent_from_the_counts_fails(self):
+        status, doc = self.run_served(served_doc({"decode-0": ("decode", 2)}))
+        self.assertIn("served_count_missing", doc["reasons"])
+
+    def test_a_compare_file_without_counts_fails(self):
+        status, doc = self.run_served(served=None)
+        self.assertIn("served_count_missing", doc["reasons"])
+
+    def test_an_unreadable_snapshot_before_fails(self):
+        status, doc = self.run_served(before=None)
+        self.assertIn("served_count_missing", doc["reasons"])
+
+    def test_without_snapshot_before_the_check_is_not_run(self):
+        status, doc = self.run_served(served=None, give_before=False)
+        self.assertNotIn("served_count_missing", doc["reasons"])
+        self.assertIsNone(doc["served"])
+
+    def test_a_negative_difference_is_idle(self):
+        status, doc = self.run_served(served_doc({"prefill-0": ("prefill", -3), "decode-0": ("decode", 2)}))
+        self.assertIn("engine_idle", doc["reasons"])
