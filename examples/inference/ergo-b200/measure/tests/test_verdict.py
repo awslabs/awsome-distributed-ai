@@ -14,7 +14,7 @@ import verdict
 
 from _support import run_main
 
-REQUIRED_RATE_KEYS = {"invalid", "invalid_reasons", "failures", "cancelled", "calls"}
+REQUIRED_RATE_KEYS = {"invalid", "invalid_reasons", "failures", "cancelled", "calls", "load_warnings", "load_stall_max_ms"}
 
 
 def rate_record(invalid, invalid_reasons=(), extra=None):
@@ -310,19 +310,23 @@ class ExitStatusAndStdoutTests(VerdictHarness):
 
 class RatesProjectionTests(VerdictHarness):
     """The FILE's "rates" map carries exactly invalid/invalid_reasons/
-    failures/cancelled/calls per rate -- postprocess.json's richer per-rate
-    record (ttft_ms, worst_itl_ms, aiperf_version, ...) is not leaked
-    through unfiltered."""
+    failures/cancelled/calls per rate, plus the load-side marks (the
+    number of AIPerf load warnings and the longest event-loop stall) --
+    postprocess.json's richer per-rate record (ttft_ms, worst_itl_ms,
+    aiperf_version, ...) is not leaked through unfiltered."""
 
-    def test_only_the_five_contracted_fields_are_echoed_per_rate(self):
+    def test_only_the_contracted_fields_are_echoed_per_rate(self):
         rich = rate_record(invalid=False, extra={"aiperf_version": "0.15.0", "ttft_ms": {"p50": 12, "p99": 40},
-                                                   "worst_itl_ms": {"p50": 1, "p99": 2, "max": 3}, "load_warnings": []})
+                                                   "worst_itl_ms": {"p50": 1, "p99": 2, "max": 3},
+                                                   "load_warnings": ["a", "b"], "load_stall_max_ms": 26.27})
         postprocess = self.write("postprocess.json", postprocess_doc([("1", rich)]))
         compare = self.write("snapshot-compare.json", compare_doc(ok=True))
         _status, _stdout, doc = self.run_verdict("agg", job_done=1, postprocess=postprocess, snapshot_compare=compare)
         self.assertEqual(set(doc["rates"]["1"].keys()), REQUIRED_RATE_KEYS)
         self.assertEqual(doc["rates"]["1"]["invalid"], False)
         self.assertEqual(doc["rates"]["1"]["calls"], 10)
+        self.assertEqual(doc["rates"]["1"]["load_warnings"], 2)
+        self.assertEqual(doc["rates"]["1"]["load_stall_max_ms"], 26.27)
 
 
 if __name__ == "__main__":

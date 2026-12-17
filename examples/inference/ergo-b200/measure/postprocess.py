@@ -10,20 +10,24 @@ read as a measurement of the layout: AIPerf failed, is not the pinned version or
 this script cannot read, it made clearly fewer calls than the rate and duration ask for, it sent a
 prompt twice (the engines' prefix cache would serve the repeat), a call failed for another reason,
 a successful call returned less than half the requested output, AIPerf cancelled a call that was still open when the grace period
-ended, AIPerf warned that the load generator itself fell behind, or nothing succeeded. Nothing here
+ended, or nothing succeeded. AIPerf's warnings that its own load generation fell behind are kept with
+the rate, with the longest event-loop stall they report, and do not invalidate it. Nothing here
 decides the run's verdict; verdict.py does.
 """
 import argparse
 import json
 import math
+import re
 import sys
 from pathlib import Path
 
 KINDS = ("router_stream_idle_timeout", "http_503_no_workers", "other")
 LOAD_WARNINGS = ("is taking too long to run", "AIPerf results may be inaccurate")
+# AIPerf's event-loop monitor ends its warning with how late the loop ran ("Overhead: 26.27ms").
+STALL = re.compile(r"Overhead: ([0-9,]+(?:\.[0-9]+)?)ms")
 REASONS = ("export_missing", "export_unreadable", "aiperf_exit_nonzero", "aiperf_version_mismatch", "no_profiling_records",
            "rate_not_offered", "prompts_repeated", "no_successful_call", "cancelled_calls", "other_failures",
-           "short_output", "load_warning")
+           "short_output")
 # The codes sgl-router 0.1.0 puts in a 503 body when it has no engine to send a call to
 # (ErrorClass::NoTarget in src/server/error.rs).
 NO_WORKER_CODES = ("no_healthy_workers", "no_prefill_workers_available", "no_decode_workers_available", "breaker_open")
@@ -137,6 +141,7 @@ def rate_result(directory, rate, duration_s, osl, idle_timeout_s, pinned_version
     goodput = aiperf.get("goodput")
     goodput = goodput.get("avg") if isinstance(goodput, dict) else None
     warnings = [line.strip() for line in log if any(w in line for w in LOAD_WARNINGS)]
+    stalls = [float(m.group(1).replace(",", "")) for m in map(STALL.search, warnings) if m]
     present = {
         "export_missing": not export.exists(),
         "export_unreadable": unreadable,
@@ -149,7 +154,6 @@ def rate_result(directory, rate, duration_s, osl, idle_timeout_s, pinned_version
         "cancelled_calls": cancelled > 0,
         "other_failures": failures["other"] > 0,
         "short_output": short > 0,
-        "load_warning": bool(warnings),
     }
     reasons = [r for r in REASONS if present[r]]
     return {"exit_code": exit_code, "aiperf_version": aiperf.get("aiperf_version"), "offered_expected": expected,
@@ -158,7 +162,8 @@ def rate_result(directory, rate, duration_s, osl, idle_timeout_s, pinned_version
             "worst_itl_ms": summary(worst_itl, (("p50", 50), ("p99", 99), ("max", 100))),
             "ttft_ms": summary(ttft, (("p50", 50), ("p99", 99))),
             "send_delay_ms": summary(send_delay, (("p50", 50), ("p99", 99), ("max", 100))),
-            "aiperf_goodput": goodput, "load_warnings": warnings, "invalid": bool(reasons), "invalid_reasons": reasons}
+            "aiperf_goodput": goodput, "load_warnings": warnings,
+            "load_stall_max_ms": max(stalls) if stalls else None, "invalid": bool(reasons), "invalid_reasons": reasons}
 
 
 def main(argv=None):

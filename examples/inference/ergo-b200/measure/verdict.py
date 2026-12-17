@@ -33,7 +33,9 @@ def decide(mode, layout, job_done, post, compare, transport):
         reasons.append("postprocess_missing")
     else:
         for rate, r in post["rates"].items():
-            rates[rate] = {k: r.get(k) for k in ("invalid", "invalid_reasons", "failures", "cancelled", "calls")}
+            rates[rate] = {k: r.get(k) for k in ("invalid", "invalid_reasons", "failures", "cancelled", "calls",
+                                         "load_stall_max_ms")}
+            rates[rate]["load_warnings"] = len(r.get("load_warnings") or [])
             if r.get("invalid", True):
                 reasons.append(f"invalid_rate:{rate}")
         if mode == "smoke":

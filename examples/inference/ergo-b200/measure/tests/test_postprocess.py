@@ -55,7 +55,6 @@ REASONS_ORDER = (
     "cancelled_calls",
     "other_failures",
     "short_output",
-    "load_warning",
 )
 
 
@@ -336,10 +335,9 @@ class EditedFixtureTests(unittest.TestCase):
 
 
 class LoadWarningTests(unittest.TestCase):
-    """A load-side warning line in aiperf.log is a reason and is echoed
-    back, verbatim (CONTRACT.md: "load_warnings: lines of aiperf.log
-    containing 'is taking too long to run' or 'AIPerf results may be
-    inaccurate'")."""
+    """A load-side warning line in aiperf.log is echoed back verbatim and
+    leaves the rate valid; the longest event-loop stall it reports is kept
+    as load_stall_max_ms, so the reader can weigh it against the latencies."""
 
     def _append_log_line(self, line):
         with tempfile.TemporaryDirectory() as d:
@@ -353,26 +351,44 @@ class LoadWarningTests(unittest.TestCase):
             rate = json.loads(out.read_text())["rates"]["1"]
         return status, rate
 
-    def test_is_taking_too_long_to_run_is_a_load_warning(self):
-        line = "03:36:00.000 WARNING  Worker worker_x is taking too long to run (foo.py:1)"
-        status, rate = self._append_log_line(line)
-        self.assertEqual(status, 0)
-        self.assertEqual(rate["invalid_reasons"], ["load_warning"])
-        self.assertEqual(rate["load_warnings"], [line])
-        self.assertTrue(rate["invalid"])
+    def _append_log_lines(self, lines):
+        return self._append_log_line("\n".join(lines))
 
-    def test_aiperf_results_may_be_inaccurate_is_also_a_load_warning(self):
-        line = "03:36:00.000 WARNING  AIPerf results may be inaccurate for this run (foo.py:2)"
+    def test_an_event_loop_warning_is_recorded_and_leaves_the_rate_valid(self):
+        # The line AIPerf 0.15.0 printed during a 300-second rate.
+        line = ("09:27:16.028 WARNING  Event loop for worker_c4d150fc is taking too long to run. "
+                "Overhead: 26.27ms (event_loop_monitor.py:89)")
         status, rate = self._append_log_line(line)
         self.assertEqual(status, 0)
-        self.assertEqual(rate["invalid_reasons"], ["load_warning"])
+        self.assertEqual(rate["invalid_reasons"], [])
+        self.assertFalse(rate["invalid"])
         self.assertEqual(rate["load_warnings"], [line])
+        self.assertEqual(rate["load_stall_max_ms"], 26.27)
+
+    def test_load_stall_max_ms_is_the_longest_stall_and_reads_a_thousands_separator(self):
+        lines = ["10:00:00.000 WARNING  Event loop for worker_a is taking too long to run. Overhead: 31.50ms (x.py:1)",
+                 "10:00:01.000 WARNING  Event loop for worker_b is taking too long to run. Overhead: 1,204.75ms (x.py:1)",
+                 "10:00:02.000 WARNING  Event loop for worker_a is taking too long to run. Overhead: 40.00ms (x.py:1)"]
+        status, rate = self._append_log_lines(lines)
+        self.assertEqual(status, 0)
+        self.assertEqual(rate["load_warnings"], lines)
+        self.assertEqual(rate["load_stall_max_ms"], 1204.75)
+        self.assertFalse(rate["invalid"])
+
+    def test_a_cpu_warning_is_recorded_with_no_stall(self):
+        line = "03:36:00.000 WARNING  CPU usage for worker_x is 97%. AIPerf results may be inaccurate. (foo.py:2)"
+        status, rate = self._append_log_line(line)
+        self.assertEqual(status, 0)
+        self.assertEqual(rate["invalid_reasons"], [])
+        self.assertEqual(rate["load_warnings"], [line])
+        self.assertIsNone(rate["load_stall_max_ms"])
 
     def test_an_ordinary_log_line_is_not_a_load_warning(self):
         status, rate = self._append_log_line("03:36:00.000 INFO     Nothing unusual here (foo.py:3)")
         self.assertEqual(status, 0)
-        self.assertNotIn("load_warning", rate["invalid_reasons"])
+        self.assertEqual(rate["invalid_reasons"], [])
         self.assertEqual(rate["load_warnings"], [])
+        self.assertIsNone(rate["load_stall_max_ms"])
 
 
 class GoodputTests(unittest.TestCase):
@@ -702,17 +718,13 @@ class ReasonOrderTests(unittest.TestCase):
             summary = json.loads(summary_path.read_text())
             summary["aiperf_version"] = "0.14.0"
             summary_path.write_text(json.dumps(summary))
-            # A load-side warning, appended last so file order cannot be
-            # mistaken for reason order.
-            with (case_dir / "aiperf.log").open("a") as f:
-                f.write("AIPerf results may be inaccurate for this run\n")
             out = Path(d) / "postprocess.json"
             status, _stdout, _stderr = run_postprocess([("1", str(case_dir))], out)
             rate = json.loads(out.read_text())["rates"]["1"]
         self.assertEqual(status, 0)
-        # Present: aiperf_version_mismatch, cancelled_calls, other_failures,
-        # load_warning - in REASONS_ORDER's order, not introduction order.
-        self.assertEqual(rate["invalid_reasons"], ["aiperf_version_mismatch", "cancelled_calls", "other_failures", "load_warning"])
+        # Present: aiperf_version_mismatch, cancelled_calls, other_failures
+        # - in REASONS_ORDER's order, not introduction order.
+        self.assertEqual(rate["invalid_reasons"], ["aiperf_version_mismatch", "cancelled_calls", "other_failures"])
         self.assertEqual(
             [r for r in REASONS_ORDER if r in rate["invalid_reasons"]],
             rate["invalid_reasons"],
@@ -759,7 +771,7 @@ class ReasonOrderTests(unittest.TestCase):
     def test_prompts_repeated_and_short_output_also_follow_the_order(self):
         # Revision 3's full order: ..., no_profiling_records, rate_not_
         # offered, prompts_repeated, no_successful_call, cancelled_calls,
-        # other_failures, short_output, load_warning. Start from "cancelled"
+        # other_failures, short_output. Start from "cancelled"
         # (already trips cancelled_calls), add a repeated conversation_id
         # (prompts_repeated) and shrink one successful call's usage_
         # completion_tokens (short_output, per the Revision 5
