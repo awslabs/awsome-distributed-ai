@@ -1,0 +1,37 @@
+# Inference engine metrics for cost attribution (ADOT collector from
+# observability/prometheus-grafana/eks-managed-observability).
+#
+# Uses the same opt-in convention as the in-cluster Prometheus in
+# observability/prometheus-grafana/eks-in-cluster, so one set of Service labels
+# works with either backend. A Service is scraped when it has:
+#   - the label awsome-distributed-ai/target-inference-engine: <engine>
+#   - a port named "metrics" (the engine's /metrics endpoint)
+# Every Service label awsome-distributed-ai/target-<name>: <value> becomes the
+# series label <name>="<value>", e.g. target-team -> team, target-model -> model,
+# target-inference-engine -> inference_engine. Only ready endpoints are scraped.
+- job_name: 'labelled-inference-services'
+  scrape_interval: 15s
+  metrics_path: /metrics
+  kubernetes_sd_configs:
+  - role: endpoints
+  relabel_configs:
+  - source_labels: [__meta_kubernetes_service_label_awsome_distributed_ai_target_inference_engine]
+    action: keep
+    regex: .+
+  - source_labels: [__meta_kubernetes_endpoint_port_name]
+    action: keep
+    regex: metrics
+  - source_labels: [__meta_kubernetes_endpoint_ready]
+    action: keep
+    regex: "true"
+  - action: labelmap
+    regex: __meta_kubernetes_service_label_awsome_distributed_ai_target_(.+)
+  # Set after the labelmap so a target-<name> label cannot override them.
+  - source_labels: [__meta_kubernetes_namespace]
+    target_label: namespace
+  - source_labels: [__meta_kubernetes_service_name]
+    target_label: service
+  - source_labels: [__meta_kubernetes_pod_name]
+    target_label: pod
+  - source_labels: [__meta_kubernetes_pod_node_name]
+    target_label: kubernetes_node

@@ -1,0 +1,39 @@
+# Values for the OpenCost Helm chart (opencost/opencost, chart 2.5.36,
+# OpenCost 1.121.5), used by 0.deploy-opencost.sh.
+#
+# OpenCost runs in collector mode: it reads pods, nodes and prices from the
+# Kubernetes API and the AWS public price list, and does not query Prometheus.
+# Its cost metrics (node_total_hourly_cost, node_gpu_count,
+# container_gpu_allocation, ...) are scraped from :9003/metrics by the ADOT
+# collector and written to Amazon Managed Service for Prometheus, where the
+# recording rules in recording-rules/ turn them into GPU cost per pod, team
+# and model. This avoids a SigV4 proxy and an IAM role for OpenCost.
+opencost:
+  exporter:
+    # Overridden by 0.deploy-opencost.sh with --set to the EKS cluster name.
+    defaultClusterId: default-cluster
+    collectorDataSource:
+      enabled: true
+      scrapeInterval: 30s
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        memory: 1Gi
+  prometheus:
+    # Collector mode does not query Prometheus.
+    internal:
+      enabled: false
+  # The OpenCost MCP server is not used here; keep the pod's listeners to the
+  # API/metrics port and the UI.
+  mcp:
+    enabled: false
+  ui:
+    enabled: true
+    # No ingress: the UI has no authentication. Reach it with
+    # `kubectl port-forward`, which listens on 127.0.0.1 only.
+    ingress:
+      enabled: false
+service:
+  type: ClusterIP
