@@ -17,7 +17,7 @@ The engine and the router are each chosen by one setting. `ENGINE` picks `engine
 | Example | What it covers |
 |---|---|
 | [`use-cases/disaggregated-inference-prefill-decode`](../../use-cases/disaggregated-inference-prefill-decode) | A lab that compares one fixed unified layout with one fixed prefill/decode layout of SGLang, for when to split prefill from decode. Its measurement harness is the base of [`measure/`](measure) here |
-| [`sglang/dsv41flash-pd-autodiscovery`](../sglang/dsv41flash-pd-autodiscovery) | A fixed PD layout of another model on B200 behind sgl-router with pod discovery |
+| [`sglang/dsv41flash-pd-autodiscovery`](../sglang/dsv41flash-pd-autodiscovery) | DeepSeek-V4.1-Flash on B200 as prefill/decode with one engine per pod, prefill and decode scaled independently, and sgl-router discovering the engines; one set of manifests for each KV transport, NIXL over EFA or over NVLink |
 | This example | One model, Amazon Ergo, on `p6-b200.48xlarge`, any number of engines per role on one or more nodes, and the engine and the router chosen by a setting |
 
 This example is a directory of its own, not an extension of the use case, for these reasons:
@@ -27,6 +27,8 @@ This example is a directory of its own, not an extension of the use case, for th
 3. **Two routers behind the same labels.** sgl-router here, llm-d's endpoint picker in a later change, both selecting the same engine labels, so an engine template does not change with the router.
 4. **Measurement inside the cluster with an end-to-end check.** The use case drives the load from a workstation. Here the same harness runs as a Job inside the cluster, and every run is checked end to end: every call completed, every call found in the engine logs of every role by request id, and for PD the KV cache crossed EFA. [`measure/README.md`](measure/README.md) lists which harness files are copied unchanged from the use case, which are changed and how, and which are new.
 5. **Per-role KV cache sizing after CUDA-graph capture.** Each engine sizes its KV pool from the memory left after it has captured its CUDA graphs (see [Memory](#memory)), which a decode engine of Ergo needs to start at all at a fraction that leaves room for the other roles.
+
+`sglang/dsv41flash-pd-autodiscovery` shares the engine, the instance type and the router discovery, and its manifests scale prefill and decode independently. It is not extended either, because what this example adds sits outside its manifests: an agg layout from the same template, a choice of `TP_SIZE`, an `apply` that checks the layout fits on the given nodes before it replaces anything and fails with the scheduler's reason, the KV cache sizing per role, and the measurement with its EFA check. Adding these to it would give that directory the scripts of this one.
 
 The use case's files are not changed by this example.
 
@@ -138,7 +140,7 @@ export ENGINE_IMAGE="$(./1.build-image.sh | tail -n 1)"
 echo "$ENGINE_IMAGE"
 ```
 
-**2. Stage the weights** on every node an engine can land on, and wait until each stager pod is Ready, which it becomes only after its copy has been checked against the S3 object count. The first command lets the stager's ServiceAccount use the role; skip it if the association exists:
+**2. Stage the weights** on every node an engine can land on, and wait until each stager pod is Ready, which it becomes only after its copy has been checked against the S3 object count. The repository's shared stager, [`../sglang/download-model-daemonset.yaml`](../sglang/download-model-daemonset.yaml), downloads a Hugging Face repository into the Hugging Face cache layout; Ergo's weights are read from S3 and staged as a plain directory, so this example has its own stager. The first command lets the stager's ServiceAccount use the role; skip it if the association exists:
 
 ```bash
 aws eks create-pod-identity-association --cluster-name "$CLUSTER_NAME" --namespace "$NAMESPACE" --service-account model-stager --role-arn "$STAGER_ROLE_ARN"
@@ -203,7 +205,7 @@ What stays: the staged weights on each node's NVMe under `NVME_HOST_PATH/models`
 | `LAYOUT` | (required) | `agg` or `pd` |
 | `AGG_REPLICAS` / `PREFILL_REPLICAS`, `DECODE_REPLICAS` | (required) | Engines per role |
 | `TP_SIZE` | (required) | GPUs per engine, `4` or `8`; `ep-size` follows it. `8` is one engine per node, `4` is two. Ergo does not fit on fewer GPUs |
-| `NAMESPACE` | the kubeconfig's current-context namespace, else `default` | Namespace every script targets |
+| `NAMESPACE` | the kubeconfig's current-context namespace, else `default`; `5.cleanup.sh` has no default and requires it | Namespace every script targets |
 | `SCHEDULE_TIMEOUT` | `120` | `apply` only: seconds to wait for every new pod to be scheduled before failing, counted once the replaced pods are gone (up to 600 s more) |
 | `MEM_FRACTION_STATIC` | `auto` | See [Memory](#memory); a fraction pins `--mem-fraction-static` on every engine |
 | `DECODE_MAX_RUNNING_REQUESTS` | `512` | Requests one decode engine runs at a time, and its largest decode CUDA graph batch |
