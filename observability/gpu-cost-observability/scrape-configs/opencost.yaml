@@ -1,0 +1,16 @@
+# OpenCost cost metrics for the ADOT collector from
+# observability/prometheus-grafana/eks-managed-observability.
+# (With the in-cluster Prometheus from eks-in-cluster, use
+# --scrape-service opencost/opencost:http instead; see the README.)
+#
+# honor_labels keeps OpenCost's own namespace, pod, node and instance labels.
+# The recording rules also accept them as exported_namespace / exported_pod,
+# which is how a scrape without honor_labels delivers them.
+- job_name: 'opencost'
+  scrape_interval: 1m
+  scrape_timeout: 10s
+  metrics_path: /metrics
+  honor_labels: true
+  static_configs:
+  - targets:
+    - opencost.opencost.svc.cluster.local:9003

@@ -1,0 +1,31 @@
+# vLLM adapter (metric names checked against vLLM v0.21.0).
+# Maps vLLM's metrics to the engine-agnostic series that gpu-cost.yaml reads.
+# To support another engine, copy this file to <engine>.yaml and change only
+# the group name, the inference_engine value and the source metric names.
+# Every adapter records the same three series, with the labels
+# namespace, pod, team, model and inference_engine:
+#   inference:pod_info                  1 per scraped pod
+#   inference:generation_tokens:rate5m  output tokens per second
+#   inference:prompt_tokens:rate5m      input (prefill) tokens per second
+# The labels come from the Service labels described in the README.
+groups:
+- name: inference-engine-vllm
+  interval: 1m
+  rules:
+  - record: inference:pod_info
+    expr: |
+      max by (namespace, pod, team, model, inference_engine) (
+        0 * vllm:num_requests_running{inference_engine="vllm"} + 1
+      )
+
+  - record: inference:generation_tokens:rate5m
+    expr: |
+      sum by (namespace, pod, team, model, inference_engine) (
+        rate(vllm:generation_tokens_total{inference_engine="vllm"}[5m])
+      )
+
+  - record: inference:prompt_tokens:rate5m
+    expr: |
+      sum by (namespace, pod, team, model, inference_engine) (
+        rate(vllm:prompt_tokens_total{inference_engine="vllm"}[5m])
+      )

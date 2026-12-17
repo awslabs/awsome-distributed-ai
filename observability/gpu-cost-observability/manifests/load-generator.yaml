@@ -1,0 +1,114 @@
+# Load generator for the inference Services being attributed. Sends
+# OpenAI-compatible /v1/completions requests to each target for
+# DURATION_SECONDS, with CONCURRENCY requests in flight per target, and prints
+# a summary every minute. Uses only the Python standard library; no GPU.
+# 3.run-load.sh creates the ConfigMap load-generator-settings (TARGETS,
+# CONCURRENCY, DURATION_SECONDS, MAX_TOKENS) before it applies this file.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: load-generator
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: load-generator
+  namespace: load-generator
+data:
+  load.py: |
+    import json
+    import os
+    import threading
+    import time
+    import urllib.request
+
+    # TARGETS: comma-separated "<base URL>|<served model name>" pairs.
+    TARGETS = [t.split("|", 1) for t in os.environ["TARGETS"].split(",") if t]
+    CONCURRENCY = int(os.environ.get("CONCURRENCY", "8"))
+    DURATION = int(os.environ.get("DURATION_SECONDS", "1800"))
+    MAX_TOKENS = int(os.environ.get("MAX_TOKENS", "256"))
+    PROMPT = ("Explain, step by step, how a GPU schedules thousands of threads "
+              "and why memory bandwidth limits large language model inference.")
+
+    stats = {}
+    lock = threading.Lock()
+
+    def worker(url, model, deadline):
+        body = json.dumps({"model": model, "prompt": PROMPT,
+                           "max_tokens": MAX_TOKENS, "temperature": 0.8}).encode()
+        while time.time() < deadline:
+            req = urllib.request.Request(url + "/v1/completions", data=body,
+                                         headers={"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=120) as resp:
+                    out = json.load(resp)
+                tokens = out.get("usage", {}).get("completion_tokens", 0)
+                with lock:
+                    s = stats[url]
+                    s["ok"] += 1
+                    s["tokens"] += tokens
+            except Exception as exc:  # keep going; report the count at the end
+                with lock:
+                    stats[url]["errors"] += 1
+                    stats[url]["last_error"] = str(exc)[:200]
+                time.sleep(1)
+
+    deadline = time.time() + DURATION
+    threads = []
+    for url, model in TARGETS:
+        stats[url] = {"ok": 0, "errors": 0, "tokens": 0, "last_error": ""}
+        for _ in range(CONCURRENCY):
+            t = threading.Thread(target=worker, args=(url, model, deadline), daemon=True)
+            t.start()
+            threads.append(t)
+    start = time.time()
+    while time.time() < deadline:
+        time.sleep(max(0, min(60, deadline - time.time())))
+        with lock:
+            print(f"[{int(time.time() - start)}s] {json.dumps(stats)}", flush=True)
+    for t in threads:
+        t.join(timeout=130)
+    print("FINAL " + json.dumps(stats), flush=True)
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: load-generator
+  namespace: load-generator
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 3600
+  template:
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+      containers:
+      - name: load
+        image: python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+        command: ["python3", "-u", "/scripts/load.py"]
+        envFrom:
+        - configMapRef:
+            name: load-generator-settings
+        resources:
+          requests:
+            cpu: 250m
+            memory: 128Mi
+          limits:
+            memory: 256Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
+        volumeMounts:
+        - name: scripts
+          mountPath: /scripts
+          readOnly: true
+      volumes:
+      - name: scripts
+        configMap:
+          name: load-generator

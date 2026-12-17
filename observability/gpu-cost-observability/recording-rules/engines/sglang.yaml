@@ -1,0 +1,24 @@
+# SGLang adapter (metric names checked against SGLang v0.5.16; start the
+# server with --enable-metrics). Records the same three series as vllm.yaml;
+# see that file for the adapter contract.
+groups:
+- name: inference-engine-sglang
+  interval: 1m
+  rules:
+  - record: inference:pod_info
+    expr: |
+      max by (namespace, pod, team, model, inference_engine) (
+        0 * sglang:num_running_reqs{inference_engine="sglang"} + 1
+      )
+
+  - record: inference:generation_tokens:rate5m
+    expr: |
+      sum by (namespace, pod, team, model, inference_engine) (
+        rate(sglang:generation_tokens_total{inference_engine="sglang"}[5m])
+      )
+
+  - record: inference:prompt_tokens:rate5m
+    expr: |
+      sum by (namespace, pod, team, model, inference_engine) (
+        rate(sglang:prompt_tokens_total{inference_engine="sglang"}[5m])
+      )
