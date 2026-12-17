@@ -99,7 +99,7 @@ load 'helpers/setup'
     resolve_helm_profile "ml.g5.8xlarge" 4
 
     sed -e "s|\${image_repository}|123456789012.dkr.ecr.us-west-2.amazonaws.com/dlc-slurmd|g" \
-        -e "s|\${image_tag}|25.11.1-ubuntu24.04|g" \
+        -e "s|\${image_tag}|26.05.6-ubuntu24.04|g" \
         -e "s|\${ssh_key}|ssh-ed25519 AAAAC3test test@example.com|g" \
         -e "s|\${mgmt_instance_type}|${MGMT_INSTANCE_TYPE}|g" \
         -e "s|\${accel_instance_type}|${HELM_ACCEL_INSTANCE_TYPE}|g" \
@@ -108,6 +108,7 @@ load 'helpers/setup'
         -e "s|\${gpu_gres}|${GPU_GRES}|g" \
         -e "s|\${replicas}|${REPLICAS}|g" \
         -e "s|\${pvc_name}|${PVC_NAME}|g" \
+        -e "s|\${ip_address}|203.0.113.10|g" \
         "${FIXTURE_DIR}/slurm-values.yaml.template" > "${TEST_TEMP_DIR}/slurm-values.yaml"
 
     # No unsubstituted template variables remain
@@ -119,7 +120,7 @@ load 'helpers/setup'
     resolve_helm_profile "ml.p5.48xlarge" 2
 
     sed -e "s|\${image_repository}|123456789012.dkr.ecr.us-west-2.amazonaws.com/dlc-slurmd|g" \
-        -e "s|\${image_tag}|25.11.1-ubuntu24.04|g" \
+        -e "s|\${image_tag}|26.05.6-ubuntu24.04|g" \
         -e "s|\${ssh_key}|ssh-ed25519 AAAAC3test test@example.com|g" \
         -e "s|\${mgmt_instance_type}|${MGMT_INSTANCE_TYPE}|g" \
         -e "s|\${accel_instance_type}|${HELM_ACCEL_INSTANCE_TYPE}|g" \
@@ -128,6 +129,7 @@ load 'helpers/setup'
         -e "s|\${gpu_gres}|${GPU_GRES}|g" \
         -e "s|\${replicas}|${REPLICAS}|g" \
         -e "s|\${pvc_name}|${PVC_NAME}|g" \
+        -e "s|\${ip_address}|203.0.113.10|g" \
         "${FIXTURE_DIR}/slurm-values.yaml.template" > "${TEST_TEMP_DIR}/slurm-values.yaml"
 
     run grep 'gpu:h100:8' "${TEST_TEMP_DIR}/slurm-values.yaml"
@@ -137,5 +139,83 @@ load 'helpers/setup'
     assert_success
 
     run grep 'replicas: 2' "${TEST_TEMP_DIR}/slurm-values.yaml"
+    assert_success
+}
+
+###########################
+## chart v1.3.0 values  ###
+###########################
+
+@test "values template: fixture matches project template" {
+    run diff "${PROJECT_DIR}/slurm-values.yaml.template" "${FIXTURE_DIR}/slurm-values.yaml.template"
+    assert_success
+}
+
+@test "values template: slinky NodeSet partition is enabled and default" {
+    run grep -A2 '^    partition:' "${FIXTURE_DIR}/slurm-values.yaml.template"
+    assert_success
+    assert_output --partial 'enabled: true'
+    run grep 'Default: "YES"' "${FIXTURE_DIR}/slurm-values.yaml.template"
+    assert_success
+}
+
+@test "values template: does not use deprecated extraSshdConfig" {
+    run grep -E '^[[:space:]]+extraSshdConfig:' "${FIXTURE_DIR}/slurm-values.yaml.template"
+    assert_failure
+}
+
+@test "values template: mounts sshd drop-in ConfigMap on login" {
+    run grep 'mountPath: /etc/ssh/sshd_config.d/10-slinky.conf' "${FIXTURE_DIR}/slurm-values.yaml.template"
+    assert_success
+    run grep -c 'name: slurm-login-sshd-config' "${FIXTURE_DIR}/slurm-values.yaml.template"
+    assert_output '2'
+}
+
+@test "values template: restores slurm.conf options pruned in chart v1.2.0" {
+    for key in AccountingStorageTRES GresTypes JobAcctGatherType ProctrackType \
+               PrologFlags ReturnToService SlurmctldParameters TaskPlugin; do
+        run grep "^    ${key}:" "${FIXTURE_DIR}/slurm-values.yaml.template"
+        assert_success
+    done
+}
+
+@test "values template: Slurm images match the slurmd base image tag" {
+    base_tag=$(grep -o 'slinkyproject/slurmd:[^ ]*' "${PROJECT_DIR}/dlc-slurmd.Dockerfile" | cut -d: -f2)
+    run grep "tag: &slurmImageTag ${base_tag}" "${FIXTURE_DIR}/slurm-values.yaml.template"
+    assert_success
+    run grep -c 'tag: \*slurmImageTag' "${FIXTURE_DIR}/slurm-values.yaml.template"
+    assert_output '4'
+}
+
+@test "values template: login Service is created with its NLB settings" {
+    run grep 'loadBalancerClass: service.k8s.aws/nlb' "${FIXTURE_DIR}/slurm-values.yaml.template"
+    assert_success
+    run grep 'aws-load-balancer-scheme: internet-facing' "${FIXTURE_DIR}/slurm-values.yaml.template"
+    assert_success
+    run grep 'load-balancer-source-ranges: "${ip_address}/32"' "${FIXTURE_DIR}/slurm-values.yaml.template"
+    assert_success
+}
+
+@test "setup.sh: substitutes the login NLB source IP" {
+    run grep -F 's|\${ip_address}|${IP_ADDRESS}|g' "${PROJECT_DIR}/setup.sh"
+    assert_success
+}
+
+@test "setup.sh: CFN FSx lookup uses the resolved resource name prefix" {
+    run grep 'resolve_resource_name_prefix' "${PROJECT_DIR}/setup.sh"
+    assert_success
+}
+
+###########################
+## CodeBuild IAM role   ###
+###########################
+
+@test "codebuild.tf: IAM role name is region-scoped" {
+    run grep 'name = "${var.repository_name}-codebuild-role-${data.aws_region.current.region}"' "${PROJECT_DIR}/codebuild.tf"
+    assert_success
+}
+
+@test "codebuild-stack.yaml: IAM role name is region-scoped" {
+    run grep 'RoleName: !Sub "${RepositoryName}-codebuild-role-${AWS::Region}"' "${PROJECT_DIR}/codebuild-stack.yaml"
     assert_success
 }

@@ -21,12 +21,13 @@ Key automation scripts:
   CFN path is idempotent (create or update based on stack status)
 - **`setup.sh`** — Container image build (CodeBuild/local), SSH keys, Helm values generation
 - **`install.sh`** — cert-manager, AWS LB Controller (Pod Identity), subnet tagging,
-  FSx PVC, MariaDB, Slurm operator, Slurm cluster Helm installs, NLB config;
+  FSx PVC, MariaDB, Slurm operator, Slurm cluster Helm installs, login NLB wait;
   supports `--skip-cert-manager`, `--skip-lb-controller`, `--skip-ebs-csi` for
   pre-installed components and `--cluster-name`/`--vpc-id` for bring-your-own-cluster;
   uses `helm upgrade --install` for idempotent operations
 - **`destroy.sh`** — Reverse teardown of all deployed resources (including LB Controller
-  Pod Identity + IAM, cert-manager, and FSx PVC); warns when `EKS_CLUSTER_NAME` is
+  Pod Identity + IAM, cert-manager, and FSx PVC); supports `--cluster-name` for
+  bring-your-own-cluster installs and `--skip-iam`; warns when `EKS_CLUSTER_NAME` is
   unset and Pod Identity / addon cleanup is skipped; warns when `AWS_ACCOUNT_ID` is
   unavailable and IAM cleanup is skipped; preserves ECR repository and S3 build context
   bucket with manual cleanup commands printed at end of run
@@ -114,13 +115,13 @@ bats --verbose-run tests/test_deploy.bats
 
 Test structure:
 
-- `tests/test_deploy.bats` — 72 unit tests for `deploy.sh` and `lib/deploy_helpers.sh`
-- `tests/test_setup.bats` — 13 unit tests for `setup.sh` argument parsing, profile
+- `tests/test_deploy.bats` — 96 unit tests for `deploy.sh` and `lib/deploy_helpers.sh`
+- `tests/test_setup.bats` — 24 unit tests for `setup.sh` argument parsing, profile
   resolution, and template substitution
-- `tests/test_install.bats` — 49 unit tests for `install.sh` argument parsing, version
+- `tests/test_install.bats` — 54 unit tests for `install.sh` argument parsing, version
   constants, install order, skip flags, existing cluster support, `helm upgrade --install`,
   IAM idempotency, `env_vars.sh` dependency validation, and EBS CSI/gp3 phases
-- `tests/test_destroy.bats` — 20 unit tests for `destroy.sh` argument parsing, teardown
+- `tests/test_destroy.bats` — 23 unit tests for `destroy.sh` argument parsing, teardown
   order, IAM cleanup, EKS_CLUSTER_NAME warnings, and CodeBuild TF destroy
 - `tests/fixtures/` — Independent copies of `params.json`, `custom.tfvars`, and
   `slurm-values.yaml.template` for test isolation

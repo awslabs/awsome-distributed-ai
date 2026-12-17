@@ -77,7 +77,7 @@ Required state:
   ```bash
   aws ecr describe-images \
       --repository-name dlc-slurmd \
-      --image-ids imageTag=25.11.1-ubuntu24.04 \
+      --image-ids imageTag=26.05.6-ubuntu24.04 \
       --region <region>
   ```
 
@@ -168,7 +168,7 @@ kubectl get nodes
 AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
 aws ecr describe-images \
     --repository-name dlc-slurmd \
-    --image-ids imageTag=25.11.1-ubuntu24.04 \
+    --image-ids imageTag=26.05.6-ubuntu24.04 \
     --region "${AWS_REGION}"
 ```
 
@@ -181,7 +181,7 @@ helm repo add mariadb-operator \
 helm repo update
 
 # OCI charts (Slinky) -- these are verified during install
-helm show chart oci://ghcr.io/slinkyproject/charts/slurm-operator --version 1.0.1
+helm show chart oci://ghcr.io/slinkyproject/charts/slurm-operator --version 1.3.0
 ```
 
 ## Verification

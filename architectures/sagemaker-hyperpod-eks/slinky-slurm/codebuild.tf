@@ -16,7 +16,7 @@ variable "repository_name" {
 
 variable "image_tag" {
   type        = string
-  default     = "25.11.1-ubuntu24.04"
+  default     = "26.05.6-ubuntu24.04"
   description = "Default image tag for the container build."
 }
 
@@ -86,7 +86,7 @@ resource "aws_ecr_lifecycle_policy" "slurmd" {
 ###########################
 
 resource "aws_iam_role" "codebuild" {
-  name = "${var.repository_name}-codebuild-role"
+  name = "${var.repository_name}-codebuild-role-${data.aws_region.current.region}"
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"

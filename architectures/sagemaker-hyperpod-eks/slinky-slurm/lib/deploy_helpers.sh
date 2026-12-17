@@ -211,6 +211,90 @@ check_command() {
 }
 
 ###########################
+## IAM Name Resolution ####
+###########################
+
+# resolve_iam_names <eks_cluster_name> <region>
+# Derives cluster- and region-scoped IAM role and policy names so multiple
+# Slinky deployments in one account (IAM is global), including clusters with
+# the same name in different regions, do not share or delete each other's
+# roles. Names are <base>_<cluster>-<region>, restricted to IAM-safe
+# characters. Role names are truncated to 64 characters and the policy name
+# to 128 characters (the IAM limits).
+# Sets LB_CONTROLLER_IAM_ROLE_NAME, LB_CONTROLLER_IAM_POLICY_NAME and
+# EBS_CSI_IAM_ROLE_NAME.
+# Returns 1 if the cluster name or region is empty.
+resolve_iam_names() {
+    local cluster_name="$1"
+    local region="$2"
+
+    if [[ -z "${cluster_name}" || -z "${region}" ]]; then
+        echo "Error: resolve_iam_names requires an EKS cluster name and a region" >&2
+        return 1
+    fi
+
+    local suffix
+    suffix=$(printf '%s-%s' "${cluster_name}" "${region}" | tr -c 'A-Za-z0-9+=,.@_-' '-')
+
+    LB_CONTROLLER_IAM_ROLE_NAME=$(_fit_iam_name "AmazonEKS_LB_Controller_Role_${suffix}" 64)
+    LB_CONTROLLER_IAM_POLICY_NAME=$(_fit_iam_name "AWSLoadBalancerControllerIAMPolicy_${suffix}" 128)
+    EBS_CSI_IAM_ROLE_NAME=$(_fit_iam_name "AmazonEKS_EBS_CSI_DriverRole_${suffix}" 64)
+    export LB_CONTROLLER_IAM_ROLE_NAME LB_CONTROLLER_IAM_POLICY_NAME EBS_CSI_IAM_ROLE_NAME
+    return 0
+}
+
+# _fit_iam_name <name> <max_length>
+# Prints <name> unchanged if it fits. Otherwise truncates it and appends an
+# 8-character checksum of the full name, so two long names that differ only
+# at the end (e.g. ap-northeast-1 vs ap-northeast-2) stay distinct.
+_fit_iam_name() {
+    local name="$1"
+    local max="$2"
+
+    if [[ ${#name} -le ${max} ]]; then
+        printf '%s' "${name}"
+        return 0
+    fi
+
+    local hash
+    hash=$(printf '%08x' "$(printf '%s' "${name}" | cksum | cut -d' ' -f1)")
+    printf '%s-%s' "${name:0:$((max - 9))}" "${hash}"
+}
+
+###########################
+## Resource Name Prefix ###
+###########################
+
+# resolve_resource_name_prefix <base_prefix> <account_id> <region>
+# Appends the account ID and region to the CloudFormation ResourceNamePrefix.
+# The HyperPod template names its S3 buckets <prefix>-bucket and <prefix>-logs
+# with no suffix, and S3 bucket names are global across all accounts, so a
+# fixed prefix can collide with another account's (or another region's)
+# deployment. The result is deterministic, so re-running deploy.sh resolves
+# the same stack.
+# Sets RESOURCE_NAME_PREFIX.
+# Returns 1 if any argument is empty.
+resolve_resource_name_prefix() {
+    local base_prefix="$1"
+    local account_id="$2"
+    local region="$3"
+
+    if [[ -z "${base_prefix}" || -z "${account_id}" || -z "${region}" ]]; then
+        echo "Error: resolve_resource_name_prefix requires a prefix, account ID and region" >&2
+        return 1
+    fi
+
+    # Idempotent: do not append the suffix twice.
+    if [[ "${base_prefix}" == *"-${account_id}-${region}" ]]; then
+        RESOURCE_NAME_PREFIX="${base_prefix}"
+    else
+        RESOURCE_NAME_PREFIX="${base_prefix}-${account_id}-${region}"
+    fi
+    export RESOURCE_NAME_PREFIX
+    return 0
+}
+
+###########################
 ## AZ Validation ##########
 ###########################
 
@@ -232,8 +316,9 @@ validate_az_id() {
 ## CFN Param Resolution ###
 ###########################
 
-# resolve_cfn_params <params_file> <az_ids> <az_id> <accel_type> <accel_count> [training_plan_arn]
-# Runs the jq filter to substitute AZ IDs and instance overrides.
+# resolve_cfn_params <params_file> <az_ids> <az_id> <accel_type> <accel_count> [training_plan_arn] [resource_name_prefix]
+# Runs the jq filter to substitute AZ IDs, instance overrides and (if given)
+# the ResourceNamePrefix.
 # Outputs resolved JSON to stdout.
 # Returns 0 on success, 1 on failure.
 resolve_cfn_params() {
@@ -243,6 +328,7 @@ resolve_cfn_params() {
     local accel_type="$4"
     local accel_count="$5"
     local training_plan_arn="${6:-}"
+    local resource_name_prefix="${7:-}"
 
     if [[ ! -f "${params_file}" ]]; then
         echo "Error: Parameters file not found: ${params_file}" >&2
@@ -255,9 +341,12 @@ resolve_cfn_params() {
         --arg accel_type "${accel_type}" \
         --argjson accel_count "${accel_count}" \
         --arg training_plan_arn "${training_plan_arn}" \
+        --arg resource_name_prefix "${resource_name_prefix}" \
         '
         map(
-            if .ParameterKey == "AvailabilityZoneIds" then
+            if .ParameterKey == "ResourceNamePrefix" and $resource_name_prefix != "" then
+                .ParameterValue = $resource_name_prefix
+            elif .ParameterKey == "AvailabilityZoneIds" then
                 .ParameterValue = $az_ids
             elif .ParameterKey == "FsxAvailabilityZoneId" then
                 .ParameterValue = $az_id

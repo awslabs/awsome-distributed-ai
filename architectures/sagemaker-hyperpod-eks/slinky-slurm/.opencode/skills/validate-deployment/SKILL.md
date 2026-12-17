@@ -49,11 +49,11 @@ kubectl -n mariadb get pods -o wide
 |-----------|----------|--------|
 | `cert-manager` | `cert-manager-*`, `cert-manager-webhook-*`, `cert-manager-cainjector-*` | Running |
 | `kube-system` | `aws-load-balancer-controller-*` (x2) | Running |
-| `slurm` | `slurm-controller-*`, `slurm-slurmd-slinky-*` (x replicas), `slurm-login-slinky-*`, `slurm-restapi-*`, `slurm-accounting-*` | Running |
+| `slurm` | `slurm-controller-*`, `slurm-worker-slinky-*` (x replicas), `slurm-login-slinky-*`, `slurm-restapi-*`, `slurm-accounting-*` | Running |
 | `slinky` | `slurm-operator-*` | Running |
 | `mariadb` | `mariadb-operator-*`, `mariadb-*` | Running |
 
-The number of `slurm-slurmd-slinky-*` pods should match the
+The number of `slurm-worker-slinky-*` pods should match the
 `--instance-count` used during deployment (default: 4 for
 `ml.g5.8xlarge`, 2 for `ml.p5.48xlarge`).
 
@@ -150,7 +150,7 @@ sacctmgr show clusters
 
 ```
 PARTITION  AVAIL  TIMELIMIT  NODES  STATE  NODELIST
-slinky*    up     infinite   4      idle   slurm-slurmd-slinky-[0-3]
+slinky*    up     infinite   4      idle   slinky-[0-3]
 ```
 
 Node count should match `--instance-count` used during deployment.
@@ -224,7 +224,7 @@ kubectl get svc slurm-login-slinky -n slurm \
 
 echo ""
 echo "=== Slurm Pods Count ==="
-echo "Controller: $(kubectl -n slurm get pods -l app.kubernetes.io/name=controller --no-headers | wc -l)"
+echo "Controller: $(kubectl -n slurm get pods -l app.kubernetes.io/name=slurmctld --no-headers | wc -l)"
 echo "Compute:    $(kubectl -n slurm get pods -l app.kubernetes.io/name=slurmd --no-headers | wc -l)"
 echo "Login:      $(kubectl -n slurm get pods -l app.kubernetes.io/name=login --no-headers | wc -l)"
 ```
@@ -236,7 +236,7 @@ echo "Login:      $(kubectl -n slurm get pods -l app.kubernetes.io/name=login --
 | Pods in `CrashLoopBackOff` | Configuration error in values file or missing dependencies | Check logs: `kubectl -n slurm logs <pod> --previous` |
 | Pods in `Pending` | Insufficient node resources or node selector mismatch | Check: `kubectl -n slurm describe pod <pod>` -- look at Events |
 | Nodes in `drain` state | Slurm put nodes in drain due to health check failure | On login node: `scontrol update nodename=<node> state=idle reason=""` |
-| Nodes in `down` state | Slurm controller cannot reach slurmd | Check slurmd logs: `kubectl -n slurm logs slurm-slurmd-slinky-<n>` |
+| Nodes in `down` state | Slurm controller cannot reach slurmd | Check slurmd logs: `kubectl -n slurm logs slurm-worker-slinky-<n>` |
 | `sinfo` shows no nodes | Slurm controller not yet synchronized | Wait 1-2 minutes; check controller logs: `kubectl -n slurm logs <controller-pod>` |
 | NLB not resolving | DNS propagation delay | Wait 2-5 minutes; verify with `nslookup` |
 | SSH "Connection refused" | NLB target not yet registered or SSH not started | Check NLB targets in AWS console; verify login pod is Running |
@@ -251,10 +251,10 @@ When issues arise, these are the most useful log sources:
 
 ```bash
 # Slurm controller (manages scheduling)
-kubectl -n slurm logs -l app.kubernetes.io/name=controller --tail=100
+kubectl -n slurm logs -l app.kubernetes.io/name=slurmctld --tail=100
 
 # Slurm compute nodes (slurmd)
-kubectl -n slurm logs slurm-slurmd-slinky-0 --tail=100
+kubectl -n slurm logs slurm-worker-slinky-0 --tail=100
 
 # Slurm operator (manages CRDs)
 kubectl -n slinky logs -l app.kubernetes.io/name=slurm-operator --tail=100
@@ -269,4 +269,3 @@ kubectl -n slurm logs mariadb-0 --tail=50
 - `sbatch/fsdp/g5-llama2_7b-training.sbatch` -- g5 training job (4 nodes, 1 GPU each)
 - `sbatch/fsdp/p5-llama2_7b-training.sbatch` -- p5 training job (4 nodes, 8 GPUs each)
 - `slurm-values.yaml` -- Generated Helm values (runtime config)
-- `slurm-login-service-patch.yaml` -- Generated NLB service patch

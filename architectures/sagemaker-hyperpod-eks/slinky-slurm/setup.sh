@@ -9,7 +9,7 @@ set -euo pipefail
 ###########################
 
 REPO_NAME="dlc-slurmd"
-IMAGE_TAG="25.11.1-ubuntu24.04"
+IMAGE_TAG="26.05.6-ubuntu24.04"
 AWS_REGION=$(aws configure get region 2>/dev/null || echo "us-west-2")
 AWS_ACCOUNT_ID=""
 INSTANCE_TYPE=""
@@ -47,7 +47,7 @@ Optional:
   --instance-count <N>      Number of accelerated instances / Slurm worker
                             replicas (default: 4)
   --repo-name <name>        ECR repository name (default: dlc-slurmd)
-  --tag <tag>               Image tag (default: 25.11.1-ubuntu24.04)
+  --tag <tag>               Image tag (default: 26.05.6-ubuntu24.04)
   --region <region>         AWS region (default: AWS CLI configured or us-west-2)
   --local-build             Build image locally instead of CodeBuild
   --skip-build              Skip image build (use existing image in ECR)
@@ -379,10 +379,29 @@ echo ""
 echo "Querying FSx for Lustre filesystem..."
 
 # Extract ResourceNamePrefix from the appropriate config file.
+# On the CloudFormation path deploy.sh appends the account ID and region to
+# the prefix in params.json (S3 bucket names are global) and records the
+# value it used in env_vars.sh.
 if [[ "${INFRA}" == "cfn" ]]; then
-    RESOURCE_NAME_PREFIX=$(jq -r \
-        '.[] | select(.ParameterKey == "ResourceNamePrefix") | .ParameterValue' \
-        "${SCRIPT_DIR}/params.json")
+    if [[ -f "${SCRIPT_DIR}/env_vars.sh" ]]; then
+        source "${SCRIPT_DIR}/env_vars.sh"
+    fi
+    if [[ -z "${RESOURCE_NAME_PREFIX:-}" && -n "${STACK_ID:-}" ]]; then
+        # env_vars.sh from a deployment made before the prefix was recorded:
+        # use the value the stack was actually created with.
+        RESOURCE_NAME_PREFIX=$(aws cloudformation describe-stacks \
+            --stack-name "${STACK_ID}" --region "${AWS_REGION}" \
+            --query "Stacks[0].Parameters[?ParameterKey=='ResourceNamePrefix'].ParameterValue" \
+            --output text 2>/dev/null || true)
+        [[ "${RESOURCE_NAME_PREFIX}" == "None" ]] && RESOURCE_NAME_PREFIX=""
+    fi
+    if [[ -z "${RESOURCE_NAME_PREFIX:-}" ]]; then
+        BASE_RESOURCE_NAME_PREFIX=$(jq -r \
+            '.[] | select(.ParameterKey == "ResourceNamePrefix") | .ParameterValue' \
+            "${SCRIPT_DIR}/params.json")
+        resolve_resource_name_prefix "${BASE_RESOURCE_NAME_PREFIX}" \
+            "${AWS_ACCOUNT_ID}" "${AWS_REGION}"
+    fi
 else
     RESOURCE_NAME_PREFIX=$(grep '^resource_name_prefix' "${SCRIPT_DIR}/custom.tfvars" \
         | sed 's/.*=[[:space:]]*"\(.*\)"/\1/')
@@ -439,6 +458,16 @@ echo "  Written to: ${SCRIPT_DIR}/lustre-pvc-slurm.yaml"
 echo ""
 echo "Generating slurm-values.yaml from template..."
 
+# Public IP of the deployer, used as the login NLB source range.
+# Set LOGIN_SOURCE_IP to override (e.g. when checkip.amazonaws.com is unreachable).
+IP_ADDRESS="${LOGIN_SOURCE_IP:-$(curl -fsS https://checkip.amazonaws.com | tr -d '[:space:]')}"
+if [[ ! "${IP_ADDRESS}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "Error: Could not determine public IP from checkip.amazonaws.com (got: '${IP_ADDRESS}')."
+    echo "  Set LOGIN_SOURCE_IP=<your public IPv4> and re-run."
+    exit 1
+fi
+echo "  Login NLB source IP: ${IP_ADDRESS}/32"
+
 sed -e "s|\${image_repository}|${IMAGE_REPOSITORY}|g" \
     -e "s|\${image_tag}|${IMAGE_TAG}|g" \
     -e "s|\${ssh_key}|${SSH_KEY}|g" \
@@ -449,6 +478,7 @@ sed -e "s|\${image_repository}|${IMAGE_REPOSITORY}|g" \
     -e "s|\${gpu_gres}|${GPU_GRES}|g" \
     -e "s|\${replicas}|${REPLICAS}|g" \
     -e "s|\${pvc_name}|${PVC_NAME}|g" \
+    -e "s|\${ip_address}|${IP_ADDRESS}|g" \
     "${SCRIPT_DIR}/slurm-values.yaml.template" > "${SCRIPT_DIR}/slurm-values.yaml"
 
 echo "  Written to: ${SCRIPT_DIR}/slurm-values.yaml"

@@ -51,10 +51,13 @@ FSx for OpenZFS has proven optimal to avoid IOPS saturation with many small file
 
 ### Release Notes
 
-The following was tested in two infrastructure scenarios for hosting the compute NodeSet pods:
-
-1. On 4 `ml.g5.8xlarge` instances (1 A10G Tensor Core GPU each)
-2. On 2 `ml.p5.48xlarge` instances (8 H100 Tensor Core GPUs each) with EFAv2
+This version (Slurm operator v1.3.0) was tested end to end on 2 `ml.g5.8xlarge` instances
+(1 A10G Tensor Core GPU and 1 EFA each) with the Terraform path, and on 2 `ml.g6e.16xlarge`
+instances (1 L40S GPU and 1 EFA each) with the CloudFormation path.
+Earlier releases of this sample were also tested on 4 `ml.g5.8xlarge` instances and on
+2 `ml.p5.48xlarge` instances (8 H100 Tensor Core GPUs each) with EFAv2; the p5 profile has
+not been re-validated with v1.3.0. See
+[`shipped.md`](./docs/features/slinky-operator-v1.3.0-upgrade/shipped.md) for details.
 
 For simplicity, 2 `ml.m5.4xlarge` instances were also allocated for separately hosting other
 components like the Controller and Login pods. You can adjust the number and type of instances
@@ -62,10 +65,20 @@ associated with your HyperPod cluster, as well as the component affinity rules i
 `slurm-values.yaml.template` to modify how they are spread across your nodes.
 
 Testing used
-[Slurm Operator v1.0.1](https://github.com/orgs/slinkyproject/packages/container/package/charts/slurm-operator)
+[Slurm Operator v1.3.0](https://github.com/orgs/slinkyproject/packages/container/package/charts/slurm-operator)
 and
-[Slurm Cluster v1.0.1](https://github.com/orgs/slinkyproject/packages/container/package/charts/slurm)
-Helm charts pulled as OCI artifacts from the Slinky container registry.
+[Slurm Cluster v1.3.0](https://github.com/orgs/slinkyproject/packages/container/package/charts/slurm)
+Helm charts pulled as OCI artifacts from the Slinky container registry, on Kubernetes 1.35
+with Slurm 26.05. Slurm operator v1.3.0 supports Kubernetes 1.35, 1.36 and 1.37
+([compatibility matrix](https://github.com/SlinkyProject/slurm-operator/tree/v1.3.0#compatibility-matrix)).
+
+> [!NOTE]
+> Slurm chart v1.2.0+ no longer creates a partition per NodeSet or a default `all`
+> partition, and no longer sets GPU-related `slurm.conf` options such as `GresTypes=gpu`.
+> `slurm-values.yaml.template` enables the `slinky` NodeSet partition as the default and
+> restores those options under `controller.extraConfMap`. The login node `sshd` settings
+> are delivered as a drop-in ConfigMap (`slurm-login-sshd-config`) mounted under
+> `/etc/ssh/sshd_config.d/`, replacing the deprecated `extraSshdConfig` field.
 
 Worker pods were built with Python 3.12.8 + PyTorch 2.6.0 + CUDA 12.6 + NCCL 2.23.4 +
 EFA Installer 1.38.0 (bundled with OFI NCCL plugin) pre-installed in the container image.
@@ -85,22 +98,31 @@ deploy.sh   →   install.sh   →   (run workloads)   →   destroy.sh
 #### <u>Prerequisites</u>
 
 - AWS CLI configured with appropriate permissions
-- `jq` (for CloudFormation) or `terraform` (for Terraform)
-- `kubectl`, `helm`
+- `jq`, plus `terraform` 1.14 or later for the Terraform path (required by the
+  `hyperpod-eks-tf` module)
+- `kubectl`, `helm`, `curl`
+- `zip` (used by `setup.sh` to package the CodeBuild build context)
 - Docker (only if using `--local-build` for container images)
 
 #### <u>Clone the Repository</u>
 
 ```
 git clone https://github.com/awslabs/awsome-distributed-ai.git
-cp -r awsome-distributed-ai/architectures/sagemaker-hyperpod-eks/slinky-slurm .
-cd slinky-slurm
+cd awsome-distributed-ai/architectures/sagemaker-hyperpod-eks/slinky-slurm
 ```
+
+Work inside the clone: `deploy.sh --infra tf` and `destroy.sh --infra tf` use the
+Terraform modules in `../terraform-modules`.
 
 #### <u>Step 1: Deploy Infrastructure</u>
 
 `deploy.sh` deploys the HyperPod EKS cluster via CloudFormation or Terraform, resolves
 availability zones, substitutes parameters, and extracts stack outputs to `env_vars.sh`.
+On the CloudFormation path it appends your account ID and region to the
+`ResourceNamePrefix` from `params.json` (for example
+`slinky-hp-eks-123456789012-us-west-2`), because the HyperPod template uses the prefix
+for S3 bucket names, which must be unique across all AWS accounts. An existing stack keeps
+the prefix it was created with.
 
 Deploy with 4 `ml.g5.8xlarge` instances using CloudFormation:
 
@@ -144,7 +166,9 @@ or the
 `install.sh` orchestrates `setup.sh` (container image build via CodeBuild, SSH key
 generation, Helm values template substitution) followed by cert-manager, the AWS Load
 Balancer Controller (with Pod Identity), public subnet tagging, FSx Lustre PV/PVC,
-MariaDB, Slurm operator, and Slurm cluster Helm installations and NLB configuration.
+MariaDB, Slurm operator, and Slurm cluster Helm installations. The login Service is
+created as an internet-facing NLB that only accepts SSH from the public IP of the machine
+that ran `setup.sh`.
 
 Install with CodeBuild image build (default):
 
@@ -170,6 +194,11 @@ Re-install Slurm without rebuilding the image or regenerating values:
 ./install.sh --skip-setup
 ```
 
+`install.sh` does not upgrade an existing `slurm` release. To apply changed values, for
+example a new public IP for the login NLB after re-running `setup.sh`, run
+`helm upgrade slurm oci://ghcr.io/slinkyproject/charts/slurm --version 1.3.0
+--values slurm-values.yaml -n slurm`.
+
 Run `./install.sh --help` for all available options.
 
 #### <u>Step 3: Verify the Deployment</u>
@@ -181,7 +210,7 @@ aws eks update-kubeconfig --name $EKS_CLUSTER_NAME
 
 kubectl get nodes
 
-kubectl -n slurm get pods -l app.kubernetes.io/instance=slurm
+kubectl -n slurm get pods -l app.kubernetes.io/part-of=slurm
 ```
 
 Verify cert-manager and the AWS Load Balancer Controller are running:
@@ -210,6 +239,14 @@ CodeBuild stack, HyperPod infrastructure):
 ./destroy.sh --infra cfn
 ```
 
+If you installed onto your own cluster (`install.sh --cluster-name`, no `env_vars.sh`),
+pass the same name so the cluster-scoped IAM roles, Pod Identity associations and EBS CSI
+addon are cleaned up:
+
+```
+./destroy.sh --infra cfn --cluster-name my-cluster
+```
+
 Run `./destroy.sh --help` for all available options.
 
 * * *
@@ -219,7 +256,7 @@ Run `./destroy.sh --help` for all available options.
 SSH into the login node as root from the NLB endpoint:
 
 ```
-SLURM_LOGIN_HOSTNAME="$(kubectl get services -n slurm -l app.kubernetes.io/instance=slurm,app.kubernetes.io/name=login -o jsonpath="{.items[0].status.loadBalancer.ingress[0].hostname}")"
+SLURM_LOGIN_HOSTNAME="$(kubectl get service slurm-login-slinky -n slurm -o jsonpath="{.status.loadBalancer.ingress[0].hostname}")"
 
 ssh -i ~/.ssh/id_ed25519_slurm -p 22 root@$SLURM_LOGIN_HOSTNAME
 ```
@@ -232,8 +269,7 @@ Check the available nodes:
 sinfo
 
 PARTITION AVAIL  TIMELIMIT  NODES  STATE NODELIST
-slinky       up   infinite      4   idle slinky-[0-3]
-all*         up   infinite      4   idle slinky-[0-3]
+slinky*      up   infinite      4   idle slinky-[0-3]
 ```
 
 Note that in both scenarios (using 4 `ml.g5.8xlarge` instances or 2 `ml.p5.48xlarge`
@@ -353,7 +389,7 @@ NVLink (NV18 indicates 18 NVLink connections). The GPUs are split across two NUM
 SSH into the login pod as root, clone the repo, and create a checkpoints directory:
 
 ```
-SLURM_LOGIN_HOSTNAME="$(kubectl get services -n slurm -l app.kubernetes.io/instance=slurm,app.kubernetes.io/name=login -o jsonpath="{.items[0].status.loadBalancer.ingress[0].hostname}")"
+SLURM_LOGIN_HOSTNAME="$(kubectl get service slurm-login-slinky -n slurm -o jsonpath="{.status.loadBalancer.ingress[0].hostname}")"
 
 ssh -i ~/.ssh/id_ed25519_slurm -p 22 root@$SLURM_LOGIN_HOSTNAME
 
@@ -472,7 +508,7 @@ npm install -g bats               # cross-platform
 # One-time setup: install bats helper libraries
 bash tests/install_bats_libs.sh
 
-# Run all tests (108 tests across 4 test files)
+# Run all tests (197 tests across 4 test files)
 bats tests/
 
 # Run a specific test file
