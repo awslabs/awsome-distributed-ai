@@ -251,8 +251,10 @@ spec:
               || die "MEM_FRACTION_STATIC must be auto or a fraction above 0 and below 1"
           # Set only where it takes effect: decode, and agg or prefill with a
           # prefill CUDA graph (deepep_v2).
+          post_capture=0
           if [ -z "$MEM_FRACTION_STATIC" ] && { [ "$ROLE" = decode ] || [ "$MOE_A2A_BACKEND" = deepep_v2 ]; }; then
               export SGLANG_ENABLE_POST_CAPTURE_KV_SIZING=1
+              post_capture=1
           fi
           # Decode runs a batch through a captured CUDA graph only up to the
           # largest graph batch size. When it admits more requests than that,
@@ -302,6 +304,27 @@ spec:
             # of memory under sustained load, in memory its graph runner and
             # Triton kernels allocate outside the captured pools.
             args+=(--mem-fraction-static 0.95)
+          fi
+          if [ "$post_capture" = 1 ] && [ "$ROLE" = decode ]; then
+            # After capture SGLang keeps outside the KV pool the larger of
+            # 1536 + 128 * TP_SIZE MiB and a sampler peak it measures as zero
+            # for this model, as a share of the memory free before the weights
+            # load. Sampling runs outside the CUDA graph and holds tensors of
+            # requests by vocabulary: 12 bytes per entry for Gumbel-max, 24 for
+            # a request with a seed, the most of any sampling path (3 GiB for
+            # 512 requests). The fraction keeps both; one more thousandth
+            # covers the share being of less than the whole GPU.
+            vocab=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["vocab_size"])' "/models/$MODEL_NAME/config.json") \
+                || die "cannot read vocab_size from /models/$MODEL_NAME/config.json"
+            is_count "$vocab" || die "vocab_size in /models/$MODEL_NAME/config.json is not a positive integer"
+            gpu_mib=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits -i 0) \
+                || die "cannot read the GPU memory size from nvidia-smi"
+            is_count "$gpu_mib" || die "nvidia-smi did not report the GPU memory size"
+            reserve_mib=$(( 1536 + 128 * TP_SIZE + (24 * DECODE_MAX_RUNNING_REQUESTS * vocab + 1048575) / 1048576 ))
+            permille=$(( (gpu_mib - reserve_mib) * 1000 / gpu_mib - 1 ))
+            [ "$permille" -ge 1 ] && [ "$permille" -le 999 ] \
+                || die "DECODE_MAX_RUNNING_REQUESTS=$DECODE_MAX_RUNNING_REQUESTS leaves no KV pool on a GPU of $gpu_mib MiB"
+            args+=(--mem-fraction-static "0.$(printf '%03d' "$permille")")
           fi
           [ "$ROLE" != decode ] \
             || args+=(--max-running-requests "$DECODE_MAX_RUNNING_REQUESTS" --cuda-graph-max-bs-decode "$DECODE_MAX_RUNNING_REQUESTS")
