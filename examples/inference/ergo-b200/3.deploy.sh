@@ -158,8 +158,11 @@ node_capacity_ok() {
     nodes=$(k get nodes -l "node.kubernetes.io/instance-type in (${INSTANCE_TYPE}, ml.${INSTANCE_TYPE})" \
         -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.labels.kubernetes\.io/hostname}{"\t"}{.status.allocatable.nvidia\.com/gpu}{"\t"}{.spec.unschedulable}{"\t"}{range .status.conditions[?(@.type=="Ready")]}{.status}{end}{"\n"}{end}' 2>/dev/null) || rc=$?
     if [ "$rc" -ne 0 ]; then
-        echo "3.deploy.sh: cannot list nodes (RBAC); skipping the node-capacity check" >&2
-        return 0
+        if [ "$(kubectl auth can-i list nodes 2>/dev/null)" = no ]; then
+            echo "3.deploy.sh: cannot list nodes (RBAC); skipping the node-capacity check" >&2
+            return 0
+        fi
+        die "kubectl get nodes failed (exit $rc); nothing was changed"
     fi
     have=$(awk -F '\t' -v names=",${NODE_NAMES:-}," -v tp="$TP_SIZE" '
         {
@@ -199,12 +202,20 @@ wait_for_schedule() {
         unscheduled=$(k get pods -l 'app in (ergo-b200, ergo-b200-router)' \
             -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{range .status.conditions[?(@.type=="PodScheduled")]}{.status}{"\t"}{.message}{end}{"\n"}{end}' |
             awk -F '\t' '$2 != "True"')
+        # A Deployment whose pod template changed in place keeps its old pods
+        # until its controller replaces them, and counting those would pass
+        # the gate before a new pod exists: every Deployment of the layout
+        # must report that it has seen its latest spec and created all its
+        # replicas from that template.
+        stale=$(k get deployment -l 'app in (ergo-b200, ergo-b200-router)' \
+            -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.metadata.generation}{" "}{.status.observedGeneration}{" "}{.spec.replicas}{" "}{.status.updatedReplicas}{"\n"}{end}' |
+            awk '$3 + 0 < $2 || $5 + 0 < $4 {print $1}')
         # Pods that exist, are not shutting down, and are placed: the gate
         # also waits for the Deployment controllers to create them.
         placed=$(k get pods -l 'app in (ergo-b200, ergo-b200-router)' \
             -o jsonpath='{range .items[*]}{.metadata.deletionTimestamp}{"\t"}{range .status.conditions[?(@.type=="PodScheduled")]}{.status}{end}{"\n"}{end}' |
             awk -F '\t' '$1 == "" && $2 == "True" {n++} END {print n + 0}')
-        [ -n "$unscheduled" ] || [ "$placed" -lt "$want" ] || return 0
+        [ -n "$stale" ] || [ -n "$unscheduled" ] || [ "$placed" -lt "$want" ] || return 0
         [ "$(date +%s)" -lt "$deadline" ] || break
         sleep 5
     done
@@ -214,6 +225,7 @@ wait_for_schedule() {
     else
         echo "3.deploy.sh: not every new pod was placed within ${SCHEDULE_TIMEOUT}s ($placed of $want placed):" >&2
         [ -z "$unscheduled" ] || echo "$unscheduled" >&2
+        [ -z "$stale" ] || echo "3.deploy.sh: Deployments still replacing their pods: $(echo $stale)" >&2
     fi
     if [ -n "$backup" ]; then
         echo "3.deploy.sh: the previous layout's manifests were saved to $backup" >&2
