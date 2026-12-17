@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: MIT-0
 #
-# sgl-router v0.1.0 in front of the prefill and decode engines of ../../engines/sglang/engine.yaml.
+# sgl-router v0.1.0 in front of the prefill and decode engines of engine.yaml.
 # The router finds the engines through Kubernetes service discovery: it
 # watches EndpointSlices in its namespace and adds every ready endpoint whose
 # slice labels (copied from the engine Services) match --prefill-selector or

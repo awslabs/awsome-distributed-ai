@@ -27,7 +27,7 @@ metadata:
   name: ergo-b200-${TPL_ROLE}
   labels:
     app: ergo-b200
-    component: ${TPL_ROLE}          # matched by the router's selectors (../../routers/sgl-router/*.yaml)
+    component: ${TPL_ROLE}          # matched by the router's selectors (router-agg.yaml, router-pd.yaml)
 spec:
   selector:
     app: ergo-b200
@@ -48,10 +48,6 @@ metadata:
   labels:
     app: ergo-b200
     component: ${TPL_ROLE}
-    # Read by the llm-d-inference-scheduler EPP (pkg/epp/framework/plugins/
-    # scheduling/filter/bylabel/roles.go): prefill-decode for an agg engine,
-    # which does both, prefill or decode for a PD engine.
-    llm-d.ai/role: ${TPL_LLMD_ROLE}
     # 3.deploy.sh replaces, rather than rolls, a Deployment whose TP_SIZE changes.
     tp-size: "${TPL_TP_SIZE}"
 spec:
@@ -74,7 +70,6 @@ spec:
       labels:
         app: ergo-b200
         component: ${TPL_ROLE}
-        llm-d.ai/role: ${TPL_LLMD_ROLE}
         sglang-metrics: "true"
       annotations:
         prometheus.io/scrape: "true"

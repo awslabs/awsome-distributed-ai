@@ -3,8 +3,8 @@
 # SPDX-License-Identifier: MIT-0
 #
 # Render or apply one Ergo serving layout on one or more p6-b200 nodes: the
-# engines of engines/<ENGINE>/engine.yaml (once per role) and the router of
-# routers/<ROUTER>/<LAYOUT>.yaml.
+# SGLang engines of engine.yaml (once per role) and the sgl-router of
+# router-<LAYOUT>.yaml.
 #
 # Usage:
 #   ./3.deploy.sh render   print the manifests of the layout in the environment
@@ -37,8 +37,6 @@ where() {
     echo "3.deploy.sh: $1 in context $(kubectl config current-context), namespace $NAMESPACE" >&2
 }
 
-ENGINE=${ENGINE:-sglang}
-ROUTER=${ROUTER:-sgl-router}
 for v in ENGINE_IMAGE ROUTER_IMAGE NVME_HOST_PATH INSTANCE_TYPE MODEL_NAME SERVED_MODEL_NAME LAYOUT TP_SIZE; do
     [ -n "${!v:-}" ] || die "$v is not set"
 done
@@ -62,7 +60,7 @@ is_count "$CPU_PER_ENGINE" || die "CPU_PER_ENGINE must be a positive integer"
 for v in ENGINE_IMAGE ROUTER_IMAGE; do
     [[ "${!v}" != *@* || "${!v}" =~ @sha256:[0-9a-f]{64}$ ]] || die "$v has a malformed digest"
 done
-for v in ENGINE ROUTER ENGINE_IMAGE ROUTER_IMAGE NVME_HOST_PATH INSTANCE_TYPE MODEL_NAME SERVED_MODEL_NAME; do
+for v in ENGINE_IMAGE ROUTER_IMAGE NVME_HOST_PATH INSTANCE_TYPE MODEL_NAME SERVED_MODEL_NAME; do
     is_word "${!v}" || die "$v has characters outside [A-Za-z0-9._:/@-]"
 done
 [[ "$TOLERATIONS" == \[*\] ]] || die "TOLERATIONS must be a YAML flow list, [...]"
@@ -94,16 +92,14 @@ case "$LAYOUT" in
         ;;
     *) die "LAYOUT must be agg or pd" ;;
 esac
-engine_file="engines/$ENGINE/engine.yaml"
-router_file="routers/$ROUTER/$LAYOUT.yaml"
-[ -f "$SCRIPT_DIR/$engine_file" ] || die "no engine template $engine_file (this version ships ENGINE=sglang)"
-[ -f "$SCRIPT_DIR/$router_file" ] || die "no router template $router_file (this version ships ROUTER=sgl-router)"
+engine_file=engine.yaml
+router_file=router-$LAYOUT.yaml
 
 # The manifests' placeholders are ${TPL_<name>}; only those are substituted.
 # These are the values 3.deploy.sh itself owns and has checked above.
 NAMES="ENGINE_IMAGE ROUTER_IMAGE NVME_HOST_PATH INSTANCE_TYPE MODEL_NAME SERVED_MODEL_NAME
 TP_SIZE CPU_PER_ENGINE MEMORY_PER_ENGINE TOLERATIONS ROUTER_TOLERATIONS NODE_NAME_EXPR"
-PER_ROLE="ROLE REPLICAS LLMD_ROLE"
+PER_ROLE="ROLE REPLICAS"
 VARS=""
 for n in $PER_ROLE; do VARS="$VARS \${TPL_$n}"; done
 for n in $NAMES; do
@@ -121,8 +117,6 @@ for n in $(cat "$SCRIPT_DIR/$engine_file" "$SCRIPT_DIR/$router_file" | grep -o '
     export "TPL_$n=${!n:-}"
     VARS="$VARS \${TPL_$n}"
 done
-# The llm-d.ai/role value for one engine role (see the engine template).
-llmd_role() { case "$1" in agg) echo prefill-decode ;; *) echo "$1" ;; esac; }
 
 # envsubst over one template. VARS names every placeholder of the two
 # templates, so none is left unfilled.
@@ -132,8 +126,7 @@ render() {
     local pair role
     for pair in $roles; do
         role=${pair%%:*}
-        TPL_ROLE=$role TPL_REPLICAS=${pair#*:} TPL_LLMD_ROLE=$(llmd_role "$role") \
-            subst "$engine_file"
+        TPL_ROLE=$role TPL_REPLICAS=${pair#*:} subst "$engine_file"
     done
     subst "$router_file"
 }
