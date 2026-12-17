@@ -1,0 +1,14 @@
+{
+  "schema_version": "1.7",
+  "aiperf_version": "0.15.0",
+  "request_throughput": {
+    "unit": "requests/sec",
+    "avg": 54.87229244287157
+  },
+  "was_cancelled": false,
+  "is_complete": true,
+  "goodput": {
+    "unit": "requests/sec",
+    "avg": 2.0
+  }
+}
