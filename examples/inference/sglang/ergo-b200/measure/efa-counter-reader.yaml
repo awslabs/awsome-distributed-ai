@@ -8,7 +8,8 @@
 # (rdma_write_bytes, rdma_read_bytes, ...) only in the host network
 # namespace. An engine pod on the pod network sees the EFA device but not its
 # counters, so the counters are read from a pod with hostNetwork instead. It
-# runs as a non-root user, asks for no capabilities, mounts nothing and
+# runs as a non-root user under the runtime's default seccomp profile, asks
+# for no capabilities, mounts nothing and
 # requests no GPU or EFA device; it only sleeps until verify_transport.py
 # execs a short Python reader into it.
 #
@@ -55,6 +56,8 @@ spec:
         securityContext:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true
+          seccompProfile:
+            type: RuntimeDefault
           capabilities:
             drop: ["ALL"]
         resources:

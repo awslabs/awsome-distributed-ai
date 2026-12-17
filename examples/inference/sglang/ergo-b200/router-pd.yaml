@@ -7,7 +7,7 @@
 # slice labels (copied from the engine Services) match --prefill-selector or
 # --decode-selector; setting both is what puts the router in PD mode, not a
 # separate flag. The prefill bootstrap port is read from each prefill
-# engine's /server_info. Its sibling, agg.yaml, differs only in these
+# engine's /server_info. Its sibling, router-agg.yaml, differs only in these
 # selectors and --decode-policy.
 #
 # The router runs on a GPU node next to the engines for one reason: it reads
