@@ -5,18 +5,19 @@ SPDX-License-Identifier: MIT-0
 
 # Measurement
 
-[`../4.measure.sh`](../4.measure.sh) runs these files: it reads the layout, runs NVIDIA AIPerf against the router from a Job inside the cluster, copies the results out and decides the verdict. Run it through `4.measure.sh`; the files are not meant to be called one by one. The Job generates the load and, before it, reads the router's `/metrics` to wait for the router to count every engine; every other read of the cluster and every decision happens on the client, with the client's kubectl.
+[`../4.measure.sh`](../4.measure.sh) runs these files: it reads the layout, runs NVIDIA AIPerf against the router from a Job inside the cluster, copies the results out and decides the verdict. Run it through `4.measure.sh`; the files are not meant to be called one by one. The Job generates the load and, before it, reads the router's `/metrics` to wait for the router to count every engine, and, when the engines export traces, after it reads their spans back from Tempo; every other read of the cluster and every decision happens on the client, with the client's kubectl.
 
 | File | Runs | What it does |
 |---|---|---|
 | `aiperf-job.yaml` | In the cluster | The Job: runs NVIDIA's AIPerf image, pinned by digest, as a non-root user, and runs AIPerf once per rate, each rate with as many prompts as it can send calls and its own random seed. It has no Kubernetes credentials |
-| `snapshot.py` | On the client | `take` reads every engine and router pod, the engines' nodes and the router Deployment, requires the roles of the serving engines to be exactly `agg` or exactly `prefill` and `decode`, and prints the layout, the router's `--stream-idle-timeout-secs`, how long its circuit breaker stays open and the number of serving engines per role; with `--any-roles`, used after the run, it records whatever roles serve. `compare` lists, for the pods that were running and Ready before, those replaced, restarted, gone, no longer running, no longer Ready or being deleted, then the pods that started serving, and a change of the router's arguments or image |
+| `snapshot.py` | On the client | `take` reads every engine and router pod, the engines' nodes and the router Deployment, requires the roles of the serving engines to be exactly `agg` or exactly `prefill` and `decode`, and prints the layout, the router's `--stream-idle-timeout-secs`, how long its circuit breaker stays open and the number of serving engines per role, and records with each pod the trace endpoint it was given, if any; with `--any-roles`, used after the run, it records whatever roles serve. `compare` lists, for the pods that were running and Ready before, those replaced, restarted, gone, no longer running, no longer Ready or being deleted, then the pods that started serving, and a change of the router's arguments or image |
 | `verify_transport.py` | On the client (PD) | `baseline` asserts each engine's launch plan (NIXL over LIBFABRIC on EFA, read from the running process) and reads each engine node's EFA RDMA byte counters; `check` reads them again after the rates. The rates' own requests are the traffic it sees |
 | `postprocess.py` | On the client | Per rate, from AIPerf's per-call export and log: calls, successes, cancellations, failures by kind, the worst gap between chunks of each call, time to first token, the delay between AIPerf scheduling a call and sending it, AIPerf's goodput, AIPerf's warnings about its own load with the longest stall they report, and the reasons the rate is invalid |
+| `trace_query.py` | In the Job (traced engines) | After the rates, asks Tempo's TraceQL search for the spans of each successful profiling call by its `rid`, one query per call, and records each span's service name (`sglang-<role>`) and pod (`k8s.pod.name`) in `trace.json`. It asks again for the calls not yet seen in every role, since Tempo makes a span searchable some seconds after it arrives, and starts no query after `MEASURE_TRACE_WAIT_S` (180 s by default) from its start, over all rates together. It counts as successful the calls `postprocess.py` does (`postprocess.is_success`) |
 | `router_probe.py` | In the Job | Before the first rate, waits until the router's `/metrics` counts exactly the serving engines per role that `snapshot.py take` found, then until a one-token completion succeeds; otherwise prints why, with the last counts or error it saw |
 | `verdict.py` | On the client | The run's verdict from those files; the only place one is decided |
 | `kube.py` | On the client | The kubectl call, stopped after 300 seconds and retried after 2, 4 and 8 seconds, that `snapshot.py` and `verify_transport.py` share |
-| `efa-counter-reader.yaml` | Applied for PD | A DaemonSet on the host network, from which `verify_transport.py` reads each node's EFA RDMA byte counters; the kernel publishes them only in the host network namespace. The repository's [`observability/efa-node-exporter`](../../../../observability/efa-node-exporter) exports the same counters; this reader is used instead so that a measurement needs no Prometheus, and it runs only while one runs |
+| `efa-counter-reader.yaml` | Applied for PD | A DaemonSet on the host network, from which `verify_transport.py` reads each node's EFA RDMA byte counters; the kernel publishes them only in the host network namespace. The repository's [`observability/efa-node-exporter`](../../../../../observability/efa-node-exporter) exports the same counters; this reader is used instead so that a measurement needs no Prometheus, and it runs only while one runs |
 
 ## How a run is decided
 
@@ -51,16 +52,17 @@ The run is FAIL when:
 - a rate is invalid;
 - in `smoke`, any call failed or was cancelled;
 - the snapshot comparison is missing or found a change;
-- on a PD layout, `verify-transport.json` is missing or its status is not `VALIDATED`.
+- on a PD layout, `verify-transport.json` is missing or its status is not `VALIDATED`;
+- when the engines export traces, `trace.json` is missing (`trace_missing`), does not hold exactly the successful calls of a rate (`trace_incomplete:<rate>`), lacks a span from a serving role for a successful call (`trace_join_missing`, with `trace_query_failed` too when asking Tempo about such a call failed, which points at Tempo rather than the engines), has a span from a pod that was not serving the role its service name says, or with no pod name (`trace_pod_mismatch`), or holds no call at all (`trace_no_calls`).
 
-`result.json` lists the reasons. `VALIDATED` means the RDMA byte counters of every node that hosts a prefill engine moved during the run, and no prefill engine shares a node with a decode engine while libfabric's shared-memory path is on. A KV transfer counts on the node that sends it. The counters are per node, so traffic of any other EFA user on those nodes counts too.
+`result.json` lists the reasons, and `trace_status`: `n/a` when the engines do not export traces, `JOINED` when every check above on `trace.json` passed, else `NOT_JOINED`, `MISSING`, or `NOT_CHECKED` when `postprocess.json` is missing; `trace` gives the counts, the spans per pod and up to five examples of each problem. `VALIDATED` means the RDMA byte counters of every node that hosts a prefill engine moved during the run, and no prefill engine shares a node with a decode engine while libfabric's shared-memory path is on. A KV transfer counts on the node that sends it. The counters are per node, so traffic of any other EFA user on those nodes counts too.
 
 ## Unit tests
 
 The tests need Python 3.12 and no package, cluster or GPU. The fixtures in `tests/fixtures/` are records from real AIPerf runs against a PD layout; `tests/fixtures/README.md` says what each holds and which records were edited.
 
 ```bash
-cd examples/inference/ergo-b200/measure
+cd examples/inference/sglang/ergo-b200/measure
 python3 -m unittest discover -s tests
 ```
 

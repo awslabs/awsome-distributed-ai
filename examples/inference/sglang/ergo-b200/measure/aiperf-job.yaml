@@ -4,7 +4,8 @@
 # The measurement Job, rendered by ../4.measure.sh with envsubst over its own variable list. It
 # runs NVIDIA's AIPerf image, pinned by digest, as a non-root user, one AIPerf invocation per rate
 # of RATES against the router. Besides the load it reads only the router's /metrics, to wait
-# until the router counts every engine, and it decides nothing about the run. ../4.measure.sh copies
+# until the router counts every engine, and, when TEMPO_URL is set, the spans of its calls from
+# Tempo (trace_query.py); it decides nothing about the run. ../4.measure.sh copies
 # /results out, reads the EFA counters and the pods around it, and runs postprocess.py and
 # verdict.py.
 ---
@@ -85,6 +86,11 @@ spec:
         # Seconds the router's circuit breaker stays open (0 when it is disabled).
         - name: CB_WAIT_S
           value: "${CB_WAIT_S}"
+        # Tempo's HTTP API when the engines export traces, else empty.
+        - name: TEMPO_URL
+          value: "${TEMPO_URL}"
+        - name: TRACE_WAIT_S
+          value: "${TRACE_WAIT_S}"
         - name: TTFT_GOODPUT_MS
           value: "${TTFT_GOODPUT_MS}"
         - name: ITL_MEAN_GOODPUT_MS
@@ -126,6 +132,15 @@ spec:
             [ "$(cat "$d/exit-code")" = 0 ] || rc=1
             i=$((i + 1))
           done
+          if [ -n "$TEMPO_URL" ]; then
+            dirs=()
+            for r in $RATES; do dirs+=(--rate-dir "$r=/results/r$r"); done
+            # The serving roles, from "decode=1 prefill=1".
+            roles=$(for w in $EXPECTED_WORKERS; do printf '%s ' "${w%%=*}"; done)
+            python3 /harness-src/trace_query.py --tempo-url "$TEMPO_URL" "${dirs[@]}" --roles "$roles" \
+              --wait-s "$TRACE_WAIT_S" --output /results/trace.json > /results/trace.log 2>&1
+            echo "[aiperf-job] trace query exited $? ($(tr '\n' ';' < /results/trace.log | cut -c1-300))"
+          fi
           echo "[aiperf-job] DONE rc=${rc}"
           # Kept until 4.measure.sh has copied the results and touched /results/.collected.
           for _ in $(seq 720); do [ -f /results/.collected ] && break; sleep 5; done

@@ -180,6 +180,10 @@ spec:
           value: "${TPL_CHUNKED_PREFILL_SIZE}"
         - name: DECODE_MAX_RUNNING_REQUESTS
           value: "${TPL_DECODE_MAX_RUNNING_REQUESTS}"
+        # Empty unless 3.deploy.sh ran with TRACE=on: the OTLP gRPC
+        # endpoint (host:port) this engine exports its spans to.
+        - name: TRACE_ENDPOINT
+          value: "${TPL_TRACE_ENDPOINT}"
         # The image's caches (Triton, FlashInfer, Hugging Face) go under HOME.
         - name: HOME
           value: /tmp
@@ -332,6 +336,13 @@ spec:
           [ "$ROLE" = decode ] || [ -z "$CHUNKED_PREFILL_SIZE" ] || args+=(--chunked-prefill-size "$CHUNKED_PREFILL_SIZE")
           [ "$ROLE" = agg ] || args+=(--disaggregation-mode "$ROLE" --disaggregation-transfer-backend nixl)
           [ "$ROLE" != prefill ] || args+=(--disaggregation-bootstrap-port 8998)
+          # Spans of every call, one service name per role. The call's rid
+          # (AIPerf sets it) is a span attribute, and k8s.pod.name, from
+          # the pod's hostname, names the engine that served it.
+          if [ -n "$TRACE_ENDPOINT" ]; then
+            export OTEL_RESOURCE_ATTRIBUTES="k8s.pod.name=$HOSTNAME"
+            args+=(--enable-trace --otlp-traces-endpoint "$TRACE_ENDPOINT" --otlp-service-name "sglang-$ROLE")
+          fi
           echo "sglang serve ${args[*]}"
           exec sglang serve "${args[@]}"
         ports:

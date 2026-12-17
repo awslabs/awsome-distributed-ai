@@ -329,5 +329,147 @@ class RatesProjectionTests(VerdictHarness):
         self.assertEqual(doc["rates"]["1"]["load_stall_max_ms"], 26.27)
 
 
+def snapshot_before(endpoint="ergo-b200-tempo:4317", pods=(("prefill-0", "prefill"), ("decode-0", "decode"))):
+    """snapshot-before.json's trace endpoints and pods, as snapshot.py take writes them."""
+    return {"trace_endpoints": [endpoint],
+            "pods": {name: {"role": role, "phase": "Running", "terminating": False, "ready": True,
+                            "trace_endpoint": endpoint} for name, role in pods}}
+
+
+def trace_doc(rids, calls=None):
+    """trace.json of one rate "1": `rids` maps each call id to its [service, pod] spans."""
+    return {"rates": {"1": {"calls": len(rids) if calls is None else calls, "error": None,
+                            "rids": {rid: {"spans": spans, "error": None} for rid, spans in rids.items()}}}}
+
+
+JOINED = {"a": [["sglang-decode", "decode-0"], ["sglang-prefill", "prefill-0"]],
+          "b": [["sglang-decode", "decode-0"], ["sglang-prefill", "prefill-0"]]}
+
+
+class TraceJoinTests(VerdictHarness):
+    """When a serving engine of snapshot-before.json has a trace endpoint, every successful call
+    must have a span from each serving role, each from a pod that was serving that role."""
+
+    def run_traced(self, rids=JOINED, before=None, trace=..., calls=None, succeeded=2):
+        postprocess = self.write("postprocess.json", postprocess_doc([("1", rate_record(invalid=False, extra={"succeeded": succeeded}))]))
+        compare = self.write("snapshot-compare.json", compare_doc(ok=True))
+        transport = self.write("verify-transport.json", transport_doc("VALIDATED"))
+        before_path = self.write("snapshot-before.json", before if before is not None else snapshot_before())
+        argv_extra = ["--snapshot-before", str(before_path)]
+        if trace is ...:
+            trace = trace_doc(rids, calls)
+        trace_path = self.write("trace.json", trace) if trace is not None else self.dir / "no-trace.json"
+        argv_extra += ["--trace", str(trace_path)]
+        output = self.dir / "verdict.json"
+        argv = ["--layout", "pd", "--mode", "smoke", "--job-done", "1", "--postprocess", str(postprocess),
+                "--snapshot-compare", str(compare), "--verify-transport", str(transport), "--output", str(output)] + argv_extra
+        status, _stdout, _stderr = run_main(verdict.main, argv)
+        return status, json.loads(output.read_text())
+
+    def test_every_call_in_both_roles_from_their_pods_passes(self):
+        status, doc = self.run_traced()
+        self.assertEqual(status, 0, doc["reasons"])
+        self.assertEqual(doc["trace_status"], "JOINED")
+        self.assertEqual(doc["trace"]["checked"], 2)
+        self.assertEqual(doc["trace"]["spans_per_pod"], {"decode-0": 2, "prefill-0": 2})
+
+    def test_a_call_with_no_decode_span_fails_naming_the_role(self):
+        rids = dict(JOINED, b=[["sglang-prefill", "prefill-0"]])
+        status, doc = self.run_traced(rids)
+        self.assertEqual(status, 1)
+        self.assertIn("trace_join_missing", doc["reasons"])
+        self.assertEqual(doc["trace_status"], "NOT_JOINED")
+        self.assertEqual(doc["trace"]["missing_examples"][0]["lacking"], ["decode"])
+
+    def test_a_call_seen_by_no_role_fails(self):
+        status, doc = self.run_traced(dict(JOINED, b=[]))
+        self.assertIn("trace_join_missing", doc["reasons"])
+        self.assertEqual(doc["trace"]["missing_examples"][0]["lacking"], ["decode", "prefill"])
+        self.assertNotIn("trace_query_failed", doc["reasons"])
+
+    def test_a_call_tempo_could_not_be_asked_about_also_names_the_query(self):
+        trace = trace_doc(dict(JOINED, b=[]))
+        trace["rates"]["1"]["rids"]["b"]["error"] = "URLError: <urlopen error [Errno 111] Connection refused>"
+        status, doc = self.run_traced(trace=trace)
+        self.assertEqual(status, 1)
+        self.assertIn("trace_join_missing", doc["reasons"])
+        self.assertIn("trace_query_failed", doc["reasons"])
+        self.assertEqual(doc["trace"]["query_errors"], ["URLError: <urlopen error [Errno 111] Connection refused>"])
+
+    def test_a_trace_file_of_the_wrong_shape_is_trace_missing_not_a_crash(self):
+        for bad in ({"rates": {"1": "x"}}, {"rates": {"1": {"calls": 2, "rids": {"a": {"spans": [1]}}}}}, {"rates": []}):
+            status, doc = self.run_traced(trace=bad)
+            self.assertEqual(status, 1)
+            self.assertIn("trace_missing", doc["reasons"])
+
+    def test_no_successful_call_is_not_a_join(self):
+        status, doc = self.run_traced(rids={}, succeeded=0)
+        self.assertIn("trace_no_calls", doc["reasons"])
+        self.assertEqual(doc["trace_status"], "NOT_JOINED")
+
+    def test_a_missing_postprocess_file_is_not_blamed_on_the_trace(self):
+        compare = self.write("snapshot-compare.json", compare_doc(ok=True))
+        before = self.write("snapshot-before.json", snapshot_before())
+        output = self.dir / "verdict.json"
+        run_main(verdict.main, ["--layout", "agg", "--mode", "smoke", "--job-done", "1", "--postprocess", str(self.dir / "none.json"),
+                                "--snapshot-compare", str(compare), "--snapshot-before", str(before),
+                                "--trace", str(self.dir / "none.json"), "--output", str(output)])
+        doc = json.loads(output.read_text())
+        self.assertIn("postprocess_missing", doc["reasons"])
+        self.assertFalse([r for r in doc["reasons"] if r.startswith("trace_")])
+        self.assertEqual(doc["trace_status"], "NOT_CHECKED")
+
+    def test_a_span_from_a_pod_that_was_not_serving_fails(self):
+        rids = dict(JOINED, b=[["sglang-decode", "decode-old"], ["sglang-prefill", "prefill-0"]])
+        status, doc = self.run_traced(rids)
+        self.assertEqual(status, 1)
+        self.assertIn("trace_pod_mismatch", doc["reasons"])
+        self.assertNotIn("trace_join_missing", doc["reasons"])
+
+    def test_a_span_whose_service_names_another_role_than_its_pod_fails(self):
+        rids = dict(JOINED, b=[["sglang-decode", "prefill-0"], ["sglang-prefill", "prefill-0"]])
+        status, doc = self.run_traced(rids)
+        self.assertIn("trace_pod_mismatch", doc["reasons"])
+
+    def test_a_span_with_no_pod_name_fails(self):
+        rids = dict(JOINED, b=[["sglang-decode", None], ["sglang-prefill", "prefill-0"]])
+        status, doc = self.run_traced(rids)
+        self.assertIn("trace_pod_mismatch", doc["reasons"])
+
+    def test_a_missing_trace_file_fails(self):
+        status, doc = self.run_traced(trace=None)
+        self.assertEqual(status, 1)
+        self.assertIn("trace_missing", doc["reasons"])
+        self.assertEqual(doc["trace_status"], "MISSING")
+
+    def test_fewer_calls_in_the_trace_file_than_succeeded_fails(self):
+        status, doc = self.run_traced(succeeded=3)
+        self.assertIn("trace_incomplete:1", doc["reasons"])
+
+    def test_a_rate_the_trace_file_could_not_read_fails(self):
+        status, doc = self.run_traced(trace={"rates": {"1": {"calls": None, "error": "OSError: x", "rids": {}}}})
+        self.assertIn("trace_incomplete:1", doc["reasons"])
+
+    def test_engines_with_no_trace_endpoint_skip_the_check(self):
+        status, doc = self.run_traced(rids={}, before=snapshot_before(endpoint=""), trace=None)
+        self.assertEqual(status, 0, doc["reasons"])
+        self.assertEqual(doc["trace_status"], "n/a")
+
+    def test_a_pod_that_was_no_longer_serving_is_not_in_the_pod_set(self):
+        before = snapshot_before()
+        before["pods"]["decode-gone"] = {"role": "decode", "phase": "Running", "terminating": True, "ready": True,
+                                         "trace_endpoint": "x:4317"}
+        rids = dict(JOINED, b=[["sglang-decode", "decode-gone"], ["sglang-prefill", "prefill-0"]])
+        status, doc = self.run_traced(rids, before=before)
+        self.assertIn("trace_pod_mismatch", doc["reasons"])
+
+    def test_agg_needs_only_the_agg_role(self):
+        before = snapshot_before(pods=(("agg-0", "agg"),))
+        rids = {"a": [["sglang-agg", "agg-0"]], "b": [["sglang-agg", "agg-0"]]}
+        status, doc = self.run_traced(rids, before=before)
+        self.assertEqual(status, 0, doc["reasons"])
+        self.assertEqual(doc["trace"]["roles"], ["agg"])
+
+
 if __name__ == "__main__":
     unittest.main()

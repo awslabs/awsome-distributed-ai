@@ -80,6 +80,16 @@ def kind(record, idle_timeout_s):
     return "other"
 
 
+def profiling(record):
+    """A call of the measured window, not of AIPerf's warmup."""
+    return record["metadata"].get("benchmark_phase") == "profiling"
+
+
+def is_success(record):
+    """A profiling call that was neither cancelled nor failed; trace_query.py asks Tempo about these."""
+    return profiling(record) and not record["metadata"].get("was_cancelled") and not record.get("error")
+
+
 def read_or(read, default):
     """read(), or default when the file is missing or unreadable."""
     try:
@@ -109,12 +119,12 @@ def rate_result(directory, rate, duration_s, osl, idle_timeout_s, pinned_version
                     md = record["metadata"]
                     records += 1
                     prompts.add(md["conversation_id"])
-                    if md.get("benchmark_phase") != "profiling":
+                    if not profiling(record):
                         continue
                     delay = (md["request_start_ns"] - md["credit_issued_ns"]) / NS_PER_MS
                     if md.get("was_cancelled"):
                         cancelled += 1
-                    elif record.get("error"):
+                    elif not is_success(record):
                         k = kind(record, idle_timeout_s)
                         failures[k] += 1
                         if k == "other" and len(other_examples) < 3:

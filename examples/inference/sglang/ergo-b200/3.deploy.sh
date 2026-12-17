@@ -4,7 +4,8 @@
 #
 # Render or apply one Ergo serving layout on one or more p6-b200 nodes: the
 # SGLang engines of engine.yaml (once per role) and the sgl-router of
-# router-<LAYOUT>.yaml.
+# router-<LAYOUT>.yaml. With TRACE=on it adds Grafana Tempo (tempo.yaml) and
+# has every engine export its OpenTelemetry spans there.
 #
 # Usage:
 #   ./3.deploy.sh render   print the manifests of the layout in the environment
@@ -50,6 +51,14 @@ is_word() { [[ "$1" =~ ^[A-Za-z0-9._:/@-]+$ ]]; }
 is_word_or_empty() { [ -z "$1" ] || is_word "$1"; }
 
 case "$TP_SIZE" in 4|8) ;; *) die "TP_SIZE must be 4 or 8";; esac
+# Off by default: tracing every call costs the engines inter-token latency
+# under load, so a measurement runs without it.
+TRACE=${TRACE:-off}
+case "$TRACE" in
+    on) TRACE_ENDPOINT=ergo-b200-tempo:4317 ;;
+    off) TRACE_ENDPOINT= ;;
+    *) die "TRACE must be on or off" ;;
+esac
 CPU_PER_ENGINE=${CPU_PER_ENGINE:-32}
 SCHEDULE_TIMEOUT=${SCHEDULE_TIMEOUT:-120}
 is_count "$SCHEDULE_TIMEOUT" || die "SCHEDULE_TIMEOUT must be a positive integer"
@@ -98,7 +107,7 @@ router_file=router-$LAYOUT.yaml
 # The manifests' placeholders are ${TPL_<name>}; only those are substituted.
 # These are the values 3.deploy.sh itself owns and has checked above.
 NAMES="ENGINE_IMAGE ROUTER_IMAGE NVME_HOST_PATH INSTANCE_TYPE MODEL_NAME SERVED_MODEL_NAME
-TP_SIZE CPU_PER_ENGINE MEMORY_PER_ENGINE TOLERATIONS ROUTER_TOLERATIONS NODE_NAME_EXPR"
+TP_SIZE CPU_PER_ENGINE MEMORY_PER_ENGINE TOLERATIONS ROUTER_TOLERATIONS NODE_NAME_EXPR TRACE_ENDPOINT"
 PER_ROLE="ROLE REPLICAS"
 VARS=""
 for n in $PER_ROLE; do VARS="$VARS \${TPL_$n}"; done
@@ -129,6 +138,7 @@ render() {
         TPL_ROLE=$role TPL_REPLICAS=${pair#*:} subst "$engine_file"
     done
     subst "$router_file"
+    [ "$TRACE" = off ] || subst tempo.yaml
 }
 
 # Engines (of TP_SIZE GPUs each) the layout asks for.
@@ -265,5 +275,12 @@ case "$action" in
         k delete deployment -l "app=ergo-b200,tp-size!=${TP_SIZE}" --ignore-not-found
         k apply -f "$out"
         wait_for_schedule "$backup" $((need + 1))
+        # Only once the new engines are placed: until then the rollback above may bring back
+        # engines that export to Tempo.
+        if [ "$TRACE" = on ]; then
+            k rollout status deployment/ergo-b200-tempo --timeout=5m
+        else
+            k delete deployment,service,configmap,networkpolicy -l app=ergo-b200-tempo --ignore-not-found
+        fi
         ;;
 esac

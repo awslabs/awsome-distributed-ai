@@ -716,5 +716,74 @@ class UnansweredJobExistenceTests(MeasureScriptHarness):
         self.assertNotIn("the API server has not answered", result.stderr)
 
 
+def traced(p, endpoint):
+    p["spec"]["containers"] = [{"name": "sglang", "env": [{"name": "TRACE_ENDPOINT", "value": endpoint}]}]
+    return p
+
+
+class TracingTests(MeasureScriptHarness):
+    """Engines given a TRACE_ENDPOINT (3.deploy.sh with TRACE=on) make the Job read their spans
+    back from Tempo on port 3200 of the endpoint's host, add the trace wait to the timeout floor,
+    and hand trace.json to verdict.py; engines without one change nothing."""
+
+    def use_engine_pods(self, *endpoints):
+        pods = pods_list(*(traced(pod(f"engine-{i}", f"uid-engine-{i}", node="node-1", role="agg", phase="Running",
+                                      containers={"main": 0}, terminating=False, ready=True), e)
+                           for i, e in enumerate(endpoints)))
+        path = Path(self.tmp.name) / "fixtures" / "traced-engine-pods.json"
+        path.write_text(json.dumps(pods))
+        self.env["STUB_ENGINE_PODS_FILE"] = str(path)
+
+    def job_env(self):
+        job = (self.results_dir / "stub-run" / "job.yaml").read_text()
+        return dict(re.findall(r'- name: (\w+)\n\s+value: "([^"]*)"', job))
+
+    def test_the_trace_wait_is_part_of_the_timeout_floor(self):
+        self.use_engine_pods("ergo-b200-tempo:4317")
+        result = self.run_script(rates="1", duration_s="30", timeout_s=1000)
+        self.assertIn("is below the 1500 s these rates can take", result.stderr)
+
+    def test_the_job_is_given_tempos_query_url_and_the_trace_query_script(self):
+        self.use_engine_pods("ergo-b200-tempo:4317")
+        result = self.run_script(extra_env={"STUB_JOB_LOG": "[aiperf-job] DONE rc=0\n"})
+        env = self.job_env()
+        self.assertEqual(env["TEMPO_URL"], "http://ergo-b200-tempo:3200")
+        self.assertEqual(env["TRACE_WAIT_S"], "180")
+        self.assertTrue(self.was_called("create", "configmap", "ergo-harness"))
+        create = next(c for c in self.kubectl_calls() if "create" in c and "ergo-harness" in c)
+        self.assertTrue(any(a.endswith("/trace_query.py") for a in create), create)
+        # No results came back (the stub's exec fails): the run fails on the missing postprocess.json,
+        # and the trace check, with no successful calls to check against, is not blamed for it.
+        verdict = json.loads((self.results_dir / "stub-run" / "result.json").read_text())
+        self.assertIn("postprocess_missing", verdict["reasons"])
+        self.assertEqual(verdict["trace_status"], "NOT_CHECKED")
+        self.assertEqual(result.stdout.strip().splitlines()[-1], '{"result": "FAIL"}')
+
+    def test_engines_without_an_endpoint_leave_tracing_off(self):
+        self.use_engine_pods("")
+        self.run_script(extra_env={"STUB_JOB_LOG": "[aiperf-job] DONE rc=0\n"})
+        self.assertEqual(self.job_env()["TEMPO_URL"], "")
+        verdict = json.loads((self.results_dir / "stub-run" / "result.json").read_text())
+        self.assertEqual(verdict["trace_status"], "n/a")
+        self.assertNotIn("trace_missing", verdict["reasons"])
+
+    def test_engines_exporting_to_two_endpoints_are_refused(self):
+        self.use_engine_pods("ergo-b200-tempo:4317", "other:4317")
+        result = self.run_script()
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("do not all export traces to one host:port endpoint", result.stderr)
+
+    def test_a_mix_of_traced_and_untraced_engines_is_refused(self):
+        self.use_engine_pods("ergo-b200-tempo:4317", "")
+        result = self.run_script()
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("(- ergo-b200-tempo:4317, - for none)", result.stderr)
+
+    def test_a_full_run_on_traced_engines_warns(self):
+        self.use_engine_pods("ergo-b200-tempo:4317")
+        result = self.run_script(mode="full", timeout_s=100)
+        self.assertIn("WARNING: the engines export traces", result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

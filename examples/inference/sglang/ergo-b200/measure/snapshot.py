@@ -4,9 +4,10 @@
 `take` reads every engine pod and router pod, the nodes the engines run on and the router
 Deployment, and prints the layout and the two router settings the measurement depends on: how long
 the router waits for an upstream chunk before it ends a stream, and how long its circuit breaker
-stays open. `compare` reports any engine or router pod that was serving before and was replaced,
-restarted, disappeared, or is no longer running, ready or kept; any pod that started serving
-between the two snapshots; and a change of the router's arguments or image. Neither decides a verdict; verdict.py does.
+stays open. It also records the endpoints the serving engines export their spans to. `compare`
+reports any engine or router pod that was serving before and was replaced, restarted, disappeared,
+or is no longer running, ready or kept; any pod that started serving between the two snapshots;
+and a change of the router's arguments or image. Neither decides a verdict; verdict.py does.
 """
 import argparse
 import datetime
@@ -44,9 +45,19 @@ def node_regions(names):
     return {n["metadata"]["name"]: (n["metadata"].get("labels") or {}).get("topology.kubernetes.io/region") for n in items}, None
 
 
+def trace_endpoint(p):
+    """The TRACE_ENDPOINT a pod's containers were given, "" when none: 3.deploy.sh sets it on every
+    engine when TRACE=on."""
+    for c in p["spec"].get("containers") or []:
+        for e in c.get("env") or []:
+            if e.get("name") == "TRACE_ENDPOINT" and e.get("value"):
+                return e["value"]
+    return ""
+
+
 def pod_record(p):
     """What a snapshot keeps of one Pod object."""
-    return {"uid": p["metadata"]["uid"], "node": p["spec"].get("nodeName"),
+    return {"trace_endpoint": trace_endpoint(p), "uid": p["metadata"]["uid"], "node": p["spec"].get("nodeName"),
             "role": (p["metadata"].get("labels") or {}).get("component"),
             "phase": p["status"].get("phase"), "terminating": bool(p["metadata"].get("deletionTimestamp")),
             "ready": any(c.get("type") == "Ready" and c.get("status") == "True" for c in p["status"].get("conditions") or []),
@@ -77,7 +88,11 @@ def take(namespace, pod_selector, router_selector, any_roles=False):
     nodes, node_error = node_regions(sorted({p["node"] for p in pods.values() if p["node"]}))
     return {"taken_at": datetime.datetime.now(datetime.timezone.utc).isoformat(), "namespace": namespace,
             "layout": LAYOUTS.get(roles), "roles": sorted(roles),
-            "engines": {r: sum(1 for p in pods.values() if p["role"] == r and serving(p)) for r in sorted(roles)}, "pods": pods, "router_pods": router_pods,
+            "engines": {r: sum(1 for p in pods.values() if p["role"] == r and serving(p)) for r in sorted(roles)},
+            # The distinct trace endpoints of the serving engines, "" for one that exports none: [""]
+            # when 3.deploy.sh ran with TRACE=off, one endpoint with TRACE=on.
+            "trace_endpoints": sorted({p["trace_endpoint"] for p in pods.values() if serving(p)}),
+            "pods": pods, "router_pods": router_pods,
             "nodes": nodes, "node_error": node_error, "router": router_settings(routers[0])}
 
 

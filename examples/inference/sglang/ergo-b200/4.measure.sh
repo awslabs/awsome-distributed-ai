@@ -10,6 +10,10 @@
 #                          PD layout, did the KV cache cross EFA
 #   ./4.measure.sh full    the rates of MEASURE_RATES, MEASURE_DURATION_S each
 #
+# When the engines export traces (./3.deploy.sh apply with TRACE=on), the Job also reads back from
+# Tempo the spans of every successful call, and the run fails unless each call shows up in every
+# serving role, from a pod that was serving it.
+#
 # Results land in RESULTS_DIR/<run name>/ (default ./results). The last line printed is
 # {"result": "PASS"} or {"result": "FAIL"}, and the exit status is 0 or 1 to match; result.json
 # gives the reasons. An input or harness error ends the script with exit status 2 and no verdict;
@@ -95,6 +99,8 @@ SEED_BASE=${MEASURE_SEED_BASE:-$(date +%s)}
 positive_int MEASURE_SEED_BASE "$SEED_BASE"
 ROUTER_WAIT_S=${MEASURE_ROUTER_WAIT_S:-600}
 positive_int MEASURE_ROUTER_WAIT_S "$ROUTER_WAIT_S"
+TRACE_WAIT_S=${MEASURE_TRACE_WAIT_S:-180}
+positive_int MEASURE_TRACE_WAIT_S "$TRACE_WAIT_S"
 AIPERF_VERSION=$(sed -n 's#^ *image: nvcr.io/nvidia/ai-dynamo/aiperf:\([^@]*\)@sha256:.*#\1#p' "$M/aiperf-job.yaml")
 [ -n "$AIPERF_VERSION" ] || die "no AIPerf image with a tag and a digest in $M/aiperf-job.yaml"
 
@@ -124,10 +130,25 @@ python3 "$M/snapshot.py" take --namespace "$NAMESPACE" --pod-selector app=ergo-b
     --router-selector app=ergo-b200-router --output "$tmp" > "$tmp.line" || die "could not read the layout"
 read -r layout idle_timeout cb_wait EXPECTED_WORKERS < "$tmp.line"
 defaulted=$(python3 -c 'import json, sys; print(", ".join(json.load(open(sys.argv[1]))["router"]["defaulted"]))' "$tmp")
+# The trace endpoints of the serving engines, "-" for one that exports none: "-" with TRACE=off,
+# the one endpoint ./3.deploy.sh sets with TRACE=on. Tempo answers queries on port 3200 of the
+# endpoint's host (tempo.yaml).
+trace_endpoints=$(python3 -c 'import json, sys; print(" ".join(e or "-" for e in json.load(open(sys.argv[1]))["trace_endpoints"]))' "$tmp")
+TEMPO_URL=
+trace_wait=0
+if [ "$trace_endpoints" != - ]; then
+    [[ "$trace_endpoints" =~ ^[a-z0-9.-]+:[0-9]+$ ]] \
+        || die "the serving engines do not all export traces to one host:port endpoint ($trace_endpoints, - for none); run ./3.deploy.sh apply again"
+    TEMPO_URL=http://${trace_endpoints%:*}:3200
+    trace_wait=$TRACE_WAIT_S
+    [ "$mode" != full ] \
+        || echo "4.measure.sh: WARNING: the engines export traces, which lengthens their inter-token latency under load; measure with ./3.deploy.sh apply under TRACE=off" >&2
+fi
 # Per rate: its window, its grace period (idle timeout + 60 s), the breaker wait and 120 s for AIPerf
-# to start, build its prompts, warm up and write its export. Once: the router check and 300 s for the
+# to start, build its prompts, warm up and write its export. Once: the wait for Tempo to show the
+# calls when the engines trace, the router check and 300 s for the
 # pod to start and install its packages.
-need=$((rate_count * (duration + idle_timeout + 60 + cb_wait + 120) + ROUTER_WAIT_S + 300))
+need=$((rate_count * (duration + idle_timeout + 60 + cb_wait + 120) + trace_wait + ROUTER_WAIT_S + 300))
 [ "$MEASURE_TIMEOUT_S" -ge "$need" ] || die "MEASURE_TIMEOUT_S=$MEASURE_TIMEOUT_S is below the $need s these rates can take"
 
 name=${RUN_NAME:-ergo-$layout-$(date +%Y%m%d%H%M%S)}
@@ -137,10 +158,10 @@ out="${RESULTS_DIR:-./results}/$name"
 mkdir -p "$out"
 mv "$tmp" "$out/snapshot-before.json"
 rate_list=$(printf '"%s",' $rates)
-printf '{"run": "%s", "mode": "%s", "layout": "%s", "namespace": "%s", "rates": [%s], "duration_s": %s, "isl": %s, "osl": %s, "warmup_count": %s, "seed_base": %s, "aiperf_version": "%s", "stream_idle_timeout_s": %s, "cb_wait_s": %s}\n' \
+printf '{"run": "%s", "mode": "%s", "layout": "%s", "namespace": "%s", "rates": [%s], "duration_s": %s, "isl": %s, "osl": %s, "warmup_count": %s, "seed_base": %s, "aiperf_version": "%s", "stream_idle_timeout_s": %s, "cb_wait_s": %s, "tempo_url": "%s"}\n' \
     "$name" "$mode" "$layout" "$NAMESPACE" "${rate_list%,}" "$duration" "$ISL" "$OSL" "$WARMUP_COUNT" "$SEED_BASE" \
-    "$AIPERF_VERSION" "$idle_timeout" "$cb_wait" > "$out/run.json"
-echo "4.measure.sh: $mode run $name, $layout layout, namespace $NAMESPACE, rates $rates for ${duration}s each; engines $EXPECTED_WORKERS, router idle timeout ${idle_timeout}s, breaker wait ${cb_wait}s${defaulted:+ (router defaults for $defaulted)}" >&2
+    "$AIPERF_VERSION" "$idle_timeout" "$cb_wait" "$TEMPO_URL" > "$out/run.json"
+echo "4.measure.sh: $mode run $name, $layout layout, namespace $NAMESPACE, rates $rates for ${duration}s each; engines $EXPECTED_WORKERS, router idle timeout ${idle_timeout}s, breaker wait ${cb_wait}s${defaulted:+ (router defaults for $defaulted)}${TEMPO_URL:+; traces from $TEMPO_URL}" >&2
 
 job_done=0
 if [ "$layout" = pd ]; then
@@ -153,13 +174,13 @@ if [ "$layout" = pd ]; then
 fi
 
 k delete configmap ergo-harness --ignore-not-found > /dev/null
-k create configmap ergo-harness --from-file="$M/router_probe.py" > /dev/null
+k create configmap ergo-harness --from-file="$M/router_probe.py" --from-file="$M/trace_query.py" --from-file="$M/postprocess.py" > /dev/null
 export JOB_NAME=$name
 export ROUTER_URL=http://ergo-b200-router:30080 TOKENIZER_MODEL=/models/$MODEL_NAME
 export RATES="$rates" DURATION_S="$duration" ISL OSL WARMUP_COUNT SEED_BASE
-export STREAM_IDLE_TIMEOUT_S=$idle_timeout CB_WAIT_S=$cb_wait EXPECTED_WORKERS ROUTER_WAIT_S
+export STREAM_IDLE_TIMEOUT_S=$idle_timeout CB_WAIT_S=$cb_wait EXPECTED_WORKERS ROUTER_WAIT_S TEMPO_URL TRACE_WAIT_S
 export TTFT_GOODPUT_MS=${MEASURE_TTFT_GOODPUT_MS:-2000} ITL_MEAN_GOODPUT_MS=${MEASURE_ITL_MEAN_GOODPUT_MS:-100}
-JOB_VARS='${JOB_NAME} ${ROUTER_URL} ${SERVED_MODEL_NAME} ${TOKENIZER_MODEL} ${RATES} ${DURATION_S} ${ISL} ${OSL} ${WARMUP_COUNT} ${SEED_BASE} ${STREAM_IDLE_TIMEOUT_S} ${CB_WAIT_S} ${EXPECTED_WORKERS} ${ROUTER_WAIT_S} ${TTFT_GOODPUT_MS} ${ITL_MEAN_GOODPUT_MS} ${INSTANCE_TYPE} ${NVME_HOST_PATH} ${TOLERATIONS} ${NODE_NAME_EXPR}'
+JOB_VARS='${JOB_NAME} ${ROUTER_URL} ${SERVED_MODEL_NAME} ${TOKENIZER_MODEL} ${RATES} ${DURATION_S} ${ISL} ${OSL} ${WARMUP_COUNT} ${SEED_BASE} ${STREAM_IDLE_TIMEOUT_S} ${CB_WAIT_S} ${EXPECTED_WORKERS} ${ROUTER_WAIT_S} ${TEMPO_URL} ${TRACE_WAIT_S} ${TTFT_GOODPUT_MS} ${ITL_MEAN_GOODPUT_MS} ${INSTANCE_TYPE} ${NVME_HOST_PATH} ${TOLERATIONS} ${NODE_NAME_EXPR}'
 envsubst "$JOB_VARS" < "$M/aiperf-job.yaml" > "$out/job.yaml"
 run=$name
 k delete job "$run" --ignore-not-found --wait=true > /dev/null
@@ -263,7 +284,8 @@ transport=()
 echo "4.measure.sh: results in $out" >&2
 set +e
 python3 "$M/verdict.py" --mode "$mode" --layout "$layout" --job-done "$job_done" --postprocess "$out/postprocess.json" \
-    --snapshot-compare "$out/snapshot-compare.json" ${transport[@]+"${transport[@]}"} --output "$out/result.json" > "$out/verdict.txt"
+    --snapshot-compare "$out/snapshot-compare.json" ${transport[@]+"${transport[@]}"} \
+    --snapshot-before "$out/snapshot-before.json" --trace "$out/trace.json" --output "$out/result.json" > "$out/verdict.txt"
 rc=$?
 set -e
 last=$(tail -n 1 "$out/verdict.txt")

@@ -201,6 +201,8 @@ class ReadyFieldTests(unittest.TestCase):
 class PodRecordTests(unittest.TestCase):
     """Revision 4: "pod_record(raw) builds one pod's record (uid, node,
     role, phase, terminating, ready, containers) from a Pod object." A
+    record also keeps trace_endpoint, the TRACE_ENDPOINT its containers were
+    given ("" when none). A
     named, directly callable function, not only something `take`
     performs inline (and the function `verify_transport.py` is told to
     reuse -- see test_verify_transport.py)."""
@@ -210,7 +212,7 @@ class PodRecordTests(unittest.TestCase):
         record = snapshot.pod_record(raw)
         self.assertEqual(record, {
             "uid": "u1", "node": "n1", "role": "prefill", "phase": "Running",
-            "terminating": False, "ready": True, "containers": {"engine": 2},
+            "terminating": False, "ready": True, "containers": {"engine": 2}, "trace_endpoint": "",
         })
 
     def test_a_pod_with_no_role_label_has_role_none(self):
@@ -646,6 +648,40 @@ class CompareTests(unittest.TestCase):
         status, doc = self._compare(before, after)
         self.assertEqual(status, 0)
         self.assertTrue(doc["ok"])
+
+
+class TraceEndpointTests(unittest.TestCase):
+    """Each pod's record keeps the TRACE_ENDPOINT its containers were given ("" when none):
+    4.measure.sh and verdict.py read from it whether the engines export traces."""
+
+    def with_env(self, p, env):
+        p["spec"]["containers"] = [{"name": "sglang", "env": env}]
+        return p
+
+    def test_the_endpoint_of_a_traced_engine_is_recorded(self):
+        traced = self.with_env(pod("a1", "u1", node="n1", role="agg"), [{"name": "ROLE", "value": "agg"},
+                                                                         {"name": "TRACE_ENDPOINT", "value": "ergo-b200-tempo:4317"}])
+        status, _out, _err, _written, doc = run_take(pods_list(traced))
+        self.assertEqual(status, 0)
+        self.assertEqual(doc["pods"]["a1"]["trace_endpoint"], "ergo-b200-tempo:4317")
+        self.assertEqual(doc["trace_endpoints"], ["ergo-b200-tempo:4317"])
+
+    def test_only_serving_engines_count_towards_the_trace_endpoints(self):
+        serving_one = self.with_env(pod("a1", "u1", node="n1", role="agg"), [{"name": "TRACE_ENDPOINT", "value": "t:4317"}])
+        leaving = self.with_env(pod("a2", "u2", node="n1", role="agg", terminating=True),
+                                [{"name": "TRACE_ENDPOINT", "value": "old:4317"}])
+        status, _out, _err, _written, doc = run_take(pods_list(serving_one, leaving))
+        self.assertEqual(status, 0)
+        self.assertEqual(doc["trace_endpoints"], ["t:4317"])
+
+    def test_an_empty_endpoint_and_no_env_at_all_both_read_as_no_tracing(self):
+        empty = self.with_env(pod("a1", "u1", node="n1", role="agg"), [{"name": "TRACE_ENDPOINT", "value": ""}])
+        bare = pod("a2", "u2", node="n1", role="agg")
+        status, _out, _err, _written, doc = run_take(pods_list(empty, bare))
+        self.assertEqual(status, 0)
+        self.assertEqual(doc["pods"]["a1"]["trace_endpoint"], "")
+        self.assertEqual(doc["pods"]["a2"]["trace_endpoint"], "")
+        self.assertEqual(doc["trace_endpoints"], [""])
 
 
 if __name__ == "__main__":
