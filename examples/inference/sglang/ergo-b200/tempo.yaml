@@ -1,0 +1,178 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# Grafana Tempo in monolithic mode, the trace store of a layout deployed with
+# TRACE=on: the engines export their spans to it over OTLP gRPC (port 4317)
+# and the measurement Job reads them back over its HTTP API (port 3200).
+# 3.deploy.sh renders and applies this file only when TRACE=on, and
+# removes it when TRACE=off; 5.cleanup.sh removes it with the rest. The
+# spans live in the pod's own emptyDir and go with the pod: this is a check
+# of one run, not a trace archive. Placeholders are ${TPL_*}, filled by
+# 3.deploy.sh.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ergo-b200-tempo
+  labels:
+    app: ergo-b200-tempo
+data:
+  tempo.yaml: |
+    server:
+      http_listen_port: 3200
+    usage_report:
+      reporting_enabled: false
+    distributor:
+      receivers:
+        otlp:
+          protocols:
+            grpc:
+              endpoint: "0.0.0.0:4317"
+    # The spans are needed only until the measurement reads them back.
+    compactor:
+      compaction:
+        block_retention: 24h
+    storage:
+      trace:
+        backend: local
+        local:
+          path: /var/tempo/traces
+        wal:
+          path: /var/tempo/wal
+    overrides:
+      defaults:
+        ingestion:
+          # A call that carries no trace context starts one trace per engine
+          # it reaches, so a PD call holds two live traces. The default
+          # (10000) would refuse spans at a high rate; refused spans would
+          # read as calls the engines never saw.
+          max_traces_per_user: 200000
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ergo-b200-tempo
+  labels:
+    app: ergo-b200-tempo
+spec:
+  type: ClusterIP
+  selector:
+    app: ergo-b200-tempo
+  ports:
+  - name: http
+    port: 3200
+    targetPort: 3200
+  - name: otlp-grpc
+    port: 4317
+    targetPort: 4317
+---
+# Only the engines may send spans and only the measurement Job may read them: a ClusterIP Service is
+# reachable from every pod of the cluster, and Tempo's HTTP port also serves its admin endpoints.
+# Enforced where the cluster's network plugin enforces NetworkPolicy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ergo-b200-tempo
+  labels:
+    app: ergo-b200-tempo
+spec:
+  podSelector:
+    matchLabels:
+      app: ergo-b200-tempo
+  policyTypes: ["Ingress"]
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app: ergo-b200
+    ports:
+    - port: 4317
+  - from:
+    - podSelector:
+        matchLabels:
+          app: ergo-harness
+    ports:
+    - port: 3200
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ergo-b200-tempo
+  labels:
+    app: ergo-b200-tempo
+spec:
+  replicas: 1
+  # One pod with its data in an emptyDir: a second one would split the spans.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: ergo-b200-tempo
+  template:
+    metadata:
+      labels:
+        app: ergo-b200-tempo
+    spec:
+      # On a node of the layout, which the namespace is known to be able to use.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: node.kubernetes.io/instance-type
+                operator: In
+                values:
+                - ${TPL_INSTANCE_TYPE}
+                - ml.${TPL_INSTANCE_TYPE}
+              ${TPL_NODE_NAME_EXPR}
+      tolerations: ${TPL_TOLERATIONS}
+      automountServiceAccountToken: false
+      # The image's own tempo user.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+      containers:
+      - name: tempo
+        image: docker.io/grafana/tempo:2.8.1@sha256:bc9245fe3da4e63dc4c6862d9c2dad9bcd8be13d0ba4f7705fa6acda4c904d0e
+        imagePullPolicy: IfNotPresent
+        args: ["-config.file=/conf/tempo.yaml"]
+        ports:
+        - containerPort: 3200
+          name: http
+        - containerPort: 4317
+          name: otlp-grpc
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          seccompProfile:
+            type: RuntimeDefault
+          capabilities:
+            drop: ["ALL"]
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: 3200
+          periodSeconds: 10
+        resources:
+          requests:
+            cpu: "2"
+            memory: 4Gi
+            ephemeral-storage: 20Gi
+          limits:
+            memory: 8Gi
+            ephemeral-storage: 24Gi
+        volumeMounts:
+        - name: conf
+          mountPath: /conf
+          readOnly: true
+        - name: data
+          mountPath: /var/tempo
+      volumes:
+      - name: conf
+        configMap:
+          name: ergo-b200-tempo
+      - name: data
+        emptyDir:
+          sizeLimit: 20Gi

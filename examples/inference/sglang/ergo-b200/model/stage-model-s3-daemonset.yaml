@@ -1,0 +1,159 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# Generic model pre-stager from Amazon S3: copies one model directory from an
+# S3 prefix to every matching node's local NVMe with the AWS CLI, so the serving pods
+# read weights from fast local disk. Use it when the weights are mirrored to S3
+# once (large checkpoints, many nodes).
+#
+# The model lands in plain directory layout at <nvme>/models/${MODEL_NAME},
+# which the serving manifests that use this stager mount at /models and load
+# with --model-path /models/${MODEL_NAME}. A `.staged` marker is written only
+# after the copy finishes, and a node that already has the marker is skipped.
+#
+# The pod reads S3 with the credentials of the ${STAGER_SERVICE_ACCOUNT}
+# ServiceAccount (default model-stager), which ../2.stage-model.sh creates if the
+# namespace does not have it yet; give it read access to the prefix with an EKS
+# Pod Identity association (see the example's README, Prerequisites). The pod is Ready only once the copy is verified and the marker
+# written, so `kubectl rollout status daemonset/model-stager-<name>` waits for
+# the copy on every node.
+#
+# Rendered and applied by ../2.stage-model.sh, which fills every variable below:
+#   ./../2.stage-model.sh s3://<bucket>/<prefix>/Ergo Ergo p6-b200.48xlarge
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: model-stager-${MODEL_STAGER_SUFFIX}
+  labels:
+    app: model-stager
+spec:
+  selector:
+    matchLabels:
+      app: model-stager
+      model: ${MODEL_STAGER_SUFFIX}
+  template:
+    metadata:
+      labels:
+        app: model-stager
+        model: ${MODEL_STAGER_SUFFIX}
+    spec:
+      serviceAccountName: ${STAGER_SERVICE_ACCOUNT}
+      # Either spelling of the instance type (HyperPod's ml. prefix or not).
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: node.kubernetes.io/instance-type
+                operator: In
+                values:
+                - ${INSTANCE_TYPE}
+                - ${INSTANCE_TYPE_ALT}
+              ${NODE_NAME_EXPR}
+      # Default: the nvidia.com/gpu NoSchedule taint (../2.stage-model.sh, TOLERATIONS).
+      tolerations: ${TOLERATIONS}
+      containers:
+        - name: stage
+          # AWS CLI v2.41.0, pinned by digest. Its SDK reads EKS Pod Identity
+          # credentials (s5cmd 2.3.0's does not), and the CRT transfer client
+          # below parallelizes large objects.
+          image: public.ecr.aws/aws-cli/aws-cli@sha256:c5d442efed03350a3c3d7a42b23f42a8e7b76acf5dbb4b021f2641bcd36680ea
+          # Root only because the host directory is root-owned; no capability
+          # is needed for that, so all are dropped. The CLI's config and cache
+          # go to the scratch volume, so the image's filesystem stays read-only.
+          securityContext:
+            runAsUser: 0
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              dst=/nvme/models/${MODEL_NAME}
+              if [ -f "$dst/.staged" ]; then
+                echo "Already staged: $dst"
+              else
+                # Refuse before copying when the volume cannot hold what is
+                # left to copy, which is also what a node without its
+                # instance store assembled looks like: the path is on the
+                # root volume. `have` is free space after any partial copy
+                # already on disk (a pod restarted mid-copy), so the model
+                # size is reduced by what that copy already holds before the
+                # comparison; otherwise a resumed copy would never pass.
+                # `aws s3 ls` exits non-zero on a prefix with no objects, which
+                # set -e would otherwise turn into an exit with no message.
+                listing=$(aws s3 ls --recursive "${MODEL_S3_URI}/") || {
+                  echo "Staging FAILED: no objects listed under ${MODEL_S3_URI}/ (wrong URI, or no read access)" >&2
+                  exit 1
+                }
+                need=$(awk '{s += $3} END {printf "%d", s / 1024}' <<< "$listing")
+                already=$( { du -sk "$dst" 2>/dev/null || true; } | awk '{print $1}')
+                remaining=$(( need - ${already:-0} ))
+                [ "$remaining" -ge 0 ] || remaining=0
+                have=$(df -Pk /nvme | awk 'NR == 2 {print $4}')
+                if [ "$have" -le "$remaining" ]; then
+                  echo "Staging FAILED: ${NVME_HOST_PATH} has $((have / 1048576)) GiB free, the model needs $((remaining / 1048576)) GiB more; is the instance-store NVMe mounted there?" >&2
+                  exit 1
+                fi
+                mkdir -p "$dst"
+                printf '[default]\ns3 =\n  preferred_transfer_client = crt\n  target_bandwidth = 50Gb/s\n' > "$AWS_CONFIG_FILE"
+                start=$(date +%s)
+                aws s3 sync --only-show-errors --exclude '.staged' "${MODEL_S3_URI}/" "$dst/"
+                end=$(date +%s)
+                # Fail closed: an empty or partial copy must never get the marker.
+                shopt -s globstar dotglob nullglob
+                files=0
+                for f in "$dst"/**; do
+                  if [ -f "$f" ] && [ "${f##*/}" != .staged ]; then files=$((files + 1)); fi
+                done
+                # Keys ending in / are S3 console "folders", which sync does not copy.
+                want=$(grep -vc '/$' <<< "$listing" || true)
+                if [ "$files" -eq 0 ] || [ "$files" -ne "$want" ]; then
+                  echo "Staging FAILED: $files of $want objects in $dst" >&2
+                  exit 1
+                fi
+                echo "Staged $files files in $((end - start)) s"
+                date -u +%Y-%m-%dT%H:%M:%SZ > "$dst/.staged"
+              fi
+              echo "Staging complete!"
+              exec sleep infinity
+          env:
+            - name: AWS_REGION
+              value: ${MODEL_S3_REGION}
+            - name: HOME
+              value: /scratch
+            - name: AWS_CONFIG_FILE
+              value: /scratch/aws-config
+          readinessProbe:
+            exec:
+              command: ["test", "-f", "/nvme/models/${MODEL_NAME}/.staged"]
+            periodSeconds: 10
+          volumeMounts:
+            - name: nvme
+              mountPath: /nvme
+            - name: scratch
+              mountPath: /scratch
+          resources:
+            requests:
+              cpu: "4"
+              memory: 8Gi
+            limits:
+              cpu: "32"
+              memory: 16Gi
+      volumes:
+        - name: scratch
+          emptyDir:
+            sizeLimit: 1Gi
+        # Must be the same path the serving manifests mount (their
+        # NVME_HOST_PATH): /opt/dlami/nvme on HyperPod, /mnt/k8s-disks/0 on
+        # self-managed EKS once the instance store is assembled. The path has
+        # to exist already, so a node whose instance store was never mounted
+        # fails here instead of filling its root volume.
+        - name: nvme
+          hostPath:
+            path: ${NVME_HOST_PATH}
+            type: Directory
