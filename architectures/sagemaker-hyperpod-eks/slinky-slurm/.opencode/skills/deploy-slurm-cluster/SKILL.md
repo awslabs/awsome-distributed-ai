@@ -154,9 +154,9 @@ done
 
 Uses **Pod Identity** (not IRSA/eksctl) for IAM:
 
-1. Creates IAM policy `AWSLoadBalancerControllerIAMPolicy_<EKS_CLUSTER_NAME>` (from
+1. Creates IAM policy `AWSLoadBalancerControllerIAMPolicy_<EKS_CLUSTER_NAME>-<AWS_REGION>` (from
    upstream v2.11.0 policy JSON)
-2. Creates IAM role `AmazonEKS_LB_Controller_Role_<EKS_CLUSTER_NAME>` with
+2. Creates IAM role `AmazonEKS_LB_Controller_Role_<EKS_CLUSTER_NAME>-<AWS_REGION>` with
    `pods.eks.amazonaws.com` trust policy
 3. Attaches the policy to the role
 4. Creates a Pod Identity association for the
@@ -205,7 +205,8 @@ kubectl wait --for=condition=Ready mariadb/mariadb -n slurm --timeout=300s
 
 ### Phase H: Slurm Operator Installation
 
-1. Deletes stale CRDs if upgrading from an older version
+1. Deletes stale pre-1.0 CRDs (`clusters.slinky.slurm.net`, and
+   `nodesets.slinky.slurm.net` only if it does not serve `v1beta1`)
 2. Installs `slurm-operator` OCI chart (v1.3.0) in `slinky` namespace
 
 ```bash
@@ -228,25 +229,20 @@ helm install slurm \
     --version=1.3.0 --namespace=slurm
 ```
 
-### Phase J: NLB Configuration
+### Phase J: Login NLB Endpoint
+
+The login Service is created by the Slurm chart with its NLB annotations and
+`loadBalancerClass: service.k8s.aws/nlb` (see `loginsets.slinky.service` in
+`slurm-values.yaml.template`), so the AWS Load Balancer Controller provisions
+the internet-facing NLB once. The source range is the deployer's public IP,
+substituted into `${ip_address}` by `setup.sh` (`curl https://checkip.amazonaws.com`).
 
 1. Waits for the `slurm-login-slinky` service to exist
-2. Gets the caller's public IP via `curl https://checkip.amazonaws.com`
-3. Renders `slurm-login-service-patch.yaml` from the template (substitutes
-   `${ip_address}` for NLB source range restriction)
-4. Patches the service with NLB annotations
-5. Polls for the NLB hostname (up to 60 iterations, 5s apart = 5 minutes)
+2. Polls for the NLB hostname (up to 60 iterations, 5s apart = 5 minutes)
 
-```bash
-# What the script runs:
-IP_ADDRESS=$(curl -s https://checkip.amazonaws.com)
-sed "s|\${ip_address}|${IP_ADDRESS}|g" \
-    slurm-login-service-patch.yaml.template \
-    > slurm-login-service-patch.yaml
-
-kubectl patch service slurm-login-slinky -n slurm \
-    --patch-file slurm-login-service-patch.yaml
-```
+To change the allowed source IP later, re-run `setup.sh` and then
+`helm upgrade slurm ... --values slurm-values.yaml -n slurm`; `install.sh`
+skips the chart when the release already exists.
 
 ## Command Reference
 
@@ -316,7 +312,7 @@ validation.
 | SSH connection refused | NLB not fully provisioned or SSH key mismatch | Wait for NLB DNS to propagate; verify key: `ssh -i ~/.ssh/id_ed25519_slurm -v root@<hostname>` |
 | Helm install says "already installed" | Idempotent check -- previous install exists | To reinstall: `helm uninstall slurm -n slurm` then re-run |
 | CRD conflicts during upgrade | Stale CRDs from older Slinky version | Script handles this (deletes stale CRDs automatically) |
-| `curl: checkip.amazonaws.com` fails | No internet access from the machine | Manually set IP and render the patch template |
+| `curl: checkip.amazonaws.com` fails in `setup.sh` | No internet access from the machine | `export LOGIN_SOURCE_IP=<your public IPv4>` and re-run |
 
 ## References
 
@@ -327,6 +323,5 @@ validation.
 - `mariadb.yaml` -- MariaDB custom resource definition
 - `lustre-pvc-slurm.yaml.template` -- FSx Lustre PV/PVC template
 - `slurm-values.yaml.template` -- Helm values template
-- `slurm-login-service-patch.yaml.template` -- NLB service patch template
 - `lib/deploy_helpers.sh` -- `resolve_helm_profile()` (used by `setup.sh`)
 - [HyperPod EBS CSI docs](https://docs.aws.amazon.com/sagemaker/latest/dg/sagemaker-hyperpod-eks-ebs.html)

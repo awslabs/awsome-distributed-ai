@@ -141,19 +141,19 @@ kubectl -n slurm patch nodeset.slinky.slurm.net \
   $NODESET_NAME \
   --type='json' \
   -p="[
-    {\"op\": \"replace\", \"path\": \"/spec/template/spec/containers/0/image\", \"value\":\"${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/dlc-slurmd:26.05.6-ubuntu24.04\"},
-    {\"op\": \"replace\", \"path\": \"/spec/template/spec/containers/0/imagePullPolicy\", \"value\":\"Always\"}
+    {\"op\": \"replace\", \"path\": \"/spec/slurmd/image\", \"value\":\"${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/dlc-slurmd:26.05.6-ubuntu24.04\"},
+    {\"op\": \"replace\", \"path\": \"/spec/slurmd/imagePullPolicy\", \"value\":\"Always\"}
   ]"
   
 ```
 
-Scale the Slinky NodeSet down and back up to trigger replacement:
+Scale the Slinky NodeSet down and back up to trigger replacement, restoring the
+replica count it had before (the `--instance-count` used at deployment):
 
 ```
+export NODESET_REPLICAS=$(kubectl -n slurm get nodeset $NODESET_NAME -o jsonpath='{.spec.replicas}')
 
 kubectl -n slurm scale nodeset/$NODESET_NAME --replicas=0
 
-
-kubectl -n slurm scale nodeset/$NODESET_NAME --replicas=4
-
+kubectl -n slurm scale nodeset/$NODESET_NAME --replicas=$NODESET_REPLICAS
 ```

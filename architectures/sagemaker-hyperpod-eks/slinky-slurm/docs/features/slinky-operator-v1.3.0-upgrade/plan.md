@@ -15,8 +15,8 @@ completed: 2026-12-15
 | `slurm` chart | 1.0.1 | 1.3.0 |
 | Kubernetes (EKS) | 1.34 | 1.35 |
 | Slurm (all components) | 25.11 (chart default) / 25.11.1 (slurmd) | 26.05.6 |
-| slurmd base image | `slurmd:26.05.6-ubuntu24.04` | `slurmd:26.05.6-ubuntu24.04` |
-| `dlc-slurmd` default tag | `26.05.6-ubuntu24.04` | `26.05.6-ubuntu24.04` |
+| slurmd base image | `slurmd:25.11.1-ubuntu24.04` | `slurmd:26.05.6-ubuntu24.04` |
+| `dlc-slurmd` default tag | `25.11.1-ubuntu24.04` | `26.05.6-ubuntu24.04` |
 
 All Slurm components are pinned to the same `26.05.6-ubuntu24.04` patch tag
 rather than the chart's floating `26.05-ubuntu26.04`, so the controller, login,
@@ -70,15 +70,17 @@ only forward (see `dlc-slurmd.Dockerfile`).
 
 ### Cluster-scoped IAM names (added during e2e prep)
 
-- [x] 12a. `lib/deploy_helpers.sh`: add `resolve_iam_names <eks_cluster_name>`
-      deriving `AmazonEKS_LB_Controller_Role_<cluster>`,
-      `AWSLoadBalancerControllerIAMPolicy_<cluster>` and
-      `AmazonEKS_EBS_CSI_DriverRole_<cluster>` (IAM-safe chars, ≤64 chars)
+- [x] 12a. `lib/deploy_helpers.sh`: add `resolve_iam_names <eks_cluster_name> <region>`
+      deriving `AmazonEKS_LB_Controller_Role_<cluster>-<region>`,
+      `AWSLoadBalancerControllerIAMPolicy_<cluster>-<region>` and
+      `AmazonEKS_EBS_CSI_DriverRole_<cluster>-<region>` (IAM-safe chars; roles
+      ≤64 chars, policy ≤128; region added in review so one cluster name in
+      two regions does not collide)
 - [x] 12b. `install.sh` / `destroy.sh`: source helpers and use the derived
       names; `destroy.sh` skips IAM cleanup when `EKS_CLUSTER_NAME` is unset
 - [x] 12c. bats: unit tests for `resolve_iam_names`, assert no hardcoded names
 
-Rationale: the test account (`compute-sa-team`) already has in-use
+Rationale: the test account already had in-use
 `*_slinky` roles from another Slinky deployment in us-east-1. IAM is global,
 so the fixed names meant `install.sh` silently reused another cluster's role
 (whose inline policy is scoped to that cluster's region and EKS ARN, so EBS
@@ -106,9 +108,10 @@ Grafana-supported region. 2 GPU nodes are needed to exercise multi-node
     schema uses `metricsProvider.clusterMetrics` and `metricsProvider.logging`.
     Branch `fix/hyperpod-eks-tf-observability-addon-schema`. Applied to the
     test cluster as an uncommitted working-tree change only.
-  - Local-environment issue (no repo change): `/tmp/helm-repo` had no local
-    `main` branch, so the module's `git_cleanup` step (`git checkout main`)
-    failed after the chart was installed; created it from `origin/main`.
+  - Local-environment issue (no repo change): the module's local Helm chart
+    clone had no local `main` branch, so its `git_cleanup` step
+    (`git checkout main`) failed after the chart was installed; created it
+    from `origin/main`.
 - [x] 14. `install.sh` (CodeBuild image build + Helm installs)
 - [x] 15. Validate EFA on the rebuilt image: `vpc.amazonaws.com/efa` allocated to
       slurmd pods, `fi_info -p efa` in a slurmd pod, and the multi-node NCCL log
@@ -137,15 +140,16 @@ GPUs. Device constraint is a separate change, out of scope here.
 
 ### Why the sshd drop-in instead of `extraSshdConfig`
 
-`extraSshdConfig` still works in v1.3.0 but is deprecated. The operator's
-generated `sshd_config` starts with `Include /etc/ssh/sshd_config.d/*.conf`,
-and sshd uses the first value per keyword, so a drop-in also wins over
-operator settings. The ConfigMap is created via the chart's new
+`extraSshdConfig` still works in v1.3.0 but is deprecated. The login image's
+`/etc/ssh/sshd_config` starts with `Include /etc/ssh/sshd_config.d/*.conf`
+(the operator only mounts its own `sshd_config` when `extraSshdConfig` is
+set), and sshd uses the first value per keyword, so the drop-in wins. The ConfigMap is created via the chart's new
 `extraObjects` so it is lifecycle-managed with the Helm release.
 `AuthorizedKeysFile` and `Port 22` are defaults and dropped from the config.
 
 ### Upgrade path for existing v1.0.1 clusters
 
-Out of scope for automated handling; document in README: upgrade CRDs,
-operator, then the slurm chart with the new values. Slurm supports upgrading
+Out of scope for automated handling; documented in `shipped.md` (not via
+`install.sh`; follow the chart's UPGRADE.md, including keeping the JWT key):
+upgrade CRDs, operator, then the slurm chart with the new values. Slurm supports upgrading
 slurmdbd/slurmctld 25.11 → 26.05 (within the two-release window).
