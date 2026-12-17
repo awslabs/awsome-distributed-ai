@@ -29,7 +29,7 @@ The harness comes from the [disaggregated inference use case](../../../use-cases
 | `in_cluster.py` | - | - | New. The harness Job's driver: runs the transport check (PD only), the traffic generator and the ramp in order and records each step's exit status in `harness.json` |
 | `harness-job.yaml` | - | - | New. The Job `4.measure.sh` renders |
 | `harness-verify-rbac.yaml` | - | - | New. The harness's ServiceAccount may get and list pods and `exec` into pods of its namespace, which `verify_transport.py` needs to read the engines' launch plans and the counter readers' counters |
-| `efa-counter-reader.yaml` | - | - | New. A DaemonSet on the host network, created only during a PD measurement, from which `verify_transport.py` reads each node's EFA RDMA byte counters |
+| `efa-counter-reader.yaml` | - | - | New. A DaemonSet on the host network, created only during a PD measurement, from which `verify_transport.py` reads each node's EFA RDMA byte counters. The repository's [`observability/efa-node-exporter`](../../../../observability/efa-node-exporter) exports the same counters; this reader is used instead so that a measurement needs no Prometheus, and it runs only while a PD measurement does, with no Linux capability |
 | `test_e2e_check.py`, `test_in_cluster.py`, `test_verify_transport.py` | - | - | New tests of the new and changed files |
 
 ## Unit tests
