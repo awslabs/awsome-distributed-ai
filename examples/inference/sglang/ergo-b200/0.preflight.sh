@@ -27,9 +27,18 @@
 #     launched (with Karpenter or an auto-scaling group at zero, start the
 #     node first). Other nodes of the type that fall short are listed as
 #     WARN lines and do not fail the check.
+#   - when NVME_HOST_PATH is set: on every such node that NODE_NAMES allows
+#     (every one when it is unset), the path is a mount point, which a short
+#     pod per node reads from its own mount table. A path that is missing, or
+#     a directory on the root volume, would hold the weight stager's pod on
+#     that node in ContainerCreating or fail it after it started.
 #
 # Example:
 #   ./0.preflight.sh p6-b200.48xlarge 8 8 envsubst aws docker
+
+# The image the EFA counter readers of ./4.measure.sh use, for its shell.
+CHECK_IMAGE=python:3.12.12-slim-bookworm@sha256:593bd06efe90efa80dc4eee3948be7c0fde4134606dd40d8dd8dbcade98e669c
+CHECK_WAIT_S=180
 
 set -uo pipefail
 
@@ -81,6 +90,7 @@ elif ! nodes="$(kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}
 fi
 matched=0
 qualified=0
+candidates=()
 while IFS=$'\t' read -r name type gpu efa ready; do
     [[ "${type}" == "${INSTANCE_TYPE}" || "${type}" == "ml.${INSTANCE_TYPE}" ]] || continue
     matched=$((matched + 1))
@@ -91,6 +101,7 @@ while IFS=$'\t' read -r name type gpu efa ready; do
     if (( ${#short[@]} == 0 )); then
         qualified=$((qualified + 1))
         pass "node ${name}: Ready, ${gpu:-0} nvidia.com/gpu (need ${GPUS}), ${efa:-0} vpc.amazonaws.com/efa (need ${EFA})"
+        [[ -z "${NODE_NAMES:-}" || ",${NODE_NAMES}," == *",${name},"* ]] && candidates+=("${name}")
     else
         for reason in "${short[@]}"; do warn "node ${name}: ${reason}"; done
     fi
@@ -99,6 +110,82 @@ if (( listed && matched == 0 )); then
     fail "node: no node of type ${INSTANCE_TYPE} (start one first; a DaemonSet does not make Karpenter launch a node)"
 elif (( listed && qualified == 0 )); then
     fail "node: none of the ${matched} nodes of type ${INSTANCE_TYPE} is Ready with ${GPUS} nvidia.com/gpu and ${EFA} vpc.amazonaws.com/efa (see the WARN lines)"
+fi
+
+# NVME_HOST_PATH on each node: one pod per node, pinned with nodeName, mounts
+# the path read-only (hostPath type Directory, so a missing path never
+# mounts) and prints the line of its own mount table for it. Field 4 of that
+# line is the directory of the source filesystem the path is; "/" means the
+# path is the root of a filesystem mounted there.
+if [[ -n "${NVME_HOST_PATH:-}" ]] && (( listed && qualified > 0 )); then
+    default_tolerations='[{key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}]'
+    tolerations="${TOLERATIONS:-$default_tolerations}"
+    if [[ ! "${NVME_HOST_PATH}" =~ ^/[A-Za-z0-9._/-]*$ ]]; then
+        fail "NVME_HOST_PATH: ${NVME_HOST_PATH} is not an absolute path of [A-Za-z0-9._/-]"
+    elif [[ "${tolerations}" != \[*\] ]]; then
+        fail "TOLERATIONS: must be a YAML flow list, [...]"
+    elif (( ${#candidates[@]} == 0 )); then
+        fail "nvme: no node of NODE_NAMES is among the nodes that passed above"
+    else
+        trap 'kubectl -n "${namespace}" delete pod -l app=ergo-preflight --ignore-not-found --wait=false >/dev/null 2>&1' EXIT
+        kubectl -n "${namespace}" delete pod -l app=ergo-preflight --ignore-not-found --wait=true >/dev/null
+        i=0
+        for node in "${candidates[@]}"; do
+            if ! err="$(kubectl -n "${namespace}" apply -f - 2>&1 >/dev/null <<EOF
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ergo-preflight-nvme-${i}
+  labels: {app: ergo-preflight}
+spec:
+  nodeName: ${node}
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  tolerations: ${tolerations}
+  securityContext: {runAsNonRoot: true, runAsUser: 65534, seccompProfile: {type: RuntimeDefault}}
+  containers:
+    - name: check
+      image: ${CHECK_IMAGE}
+      command: [awk, '\$5 == "/nvme" { for (f = 7; \$f != "-"; f++); print \$4, \$(f + 1), \$(f + 2) }', /proc/self/mountinfo]
+      resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {memory: 64Mi}}
+      securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+      volumeMounts: [{name: nvme, mountPath: /nvme, readOnly: true}]
+  volumes:
+    - name: nvme
+      hostPath: {path: ${NVME_HOST_PATH}, type: Directory}
+EOF
+)"; then
+                fail "nvme ${node}: could not create the check pod: ${err}"
+            fi
+            i=$((i + 1))
+        done
+        deadline=$(( $(date +%s) + CHECK_WAIT_S ))
+        i=0
+        for node in "${candidates[@]}"; do
+            pod="ergo-preflight-nvme-${i}"
+            i=$((i + 1))
+            phase=""
+            while :; do
+                phase="$(kubectl -n "${namespace}" get pod "${pod}" -o jsonpath='{.status.phase}' 2>/dev/null)" || break
+                [[ "${phase}" == Succeeded || "${phase}" == Failed ]] && break
+                (( $(date +%s) < deadline )) || break
+                sleep 3
+            done
+            if [[ "${phase}" != Succeeded ]]; then
+                why="$(kubectl -n "${namespace}" get events --field-selector "involvedObject.name=${pod}" --sort-by=.lastTimestamp -o jsonpath='{range .items[*]}{.reason}: {.message}{"\n"}{end}' 2>/dev/null | grep -v '^Scheduled:' | tail -n 1)"
+                fail "nvme ${node}: ${NVME_HOST_PATH} could not be read (pod ${phase:-missing} after ${CHECK_WAIT_S} s${why:+; ${why}})"
+                continue
+            fi
+            read -r root fstype source < <(kubectl -n "${namespace}" logs "${pod}" 2>/dev/null)
+            if [[ "${root}" == / ]]; then
+                pass "nvme ${node}: ${NVME_HOST_PATH} is a mount point (${fstype} on ${source})"
+            else
+                fail "nvme ${node}: ${NVME_HOST_PATH} is not a mount point but the directory ${root:-?} of ${source:-?} (${fstype:-?}); mount the instance-store NVMe there (README, Prerequisites)"
+            fi
+        done
+    fi
+elif [[ -z "${NVME_HOST_PATH:-}" ]]; then
+    warn "nvme: NVME_HOST_PATH is not set, so the mount on the nodes is not checked"
 fi
 
 if (( failed )); then

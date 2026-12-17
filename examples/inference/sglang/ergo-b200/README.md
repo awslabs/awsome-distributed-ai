@@ -10,23 +10,22 @@ Amazon Ergo (1.1T MoE, MXFP4) served on one or more `p6-b200.48xlarge` nodes beh
 - **Aggregated (`LAYOUT=agg`)**: `AGG_REPLICAS` identical engines, each serving whole requests with chunked prefill. The router's `cache_aware` policy sends a request to the engine holding its longest cached prefix unless the engines' loads diverge, when it balances load instead.
 - **Prefill/decode disaggregated (`LAYOUT=pd`)**: `PREFILL_REPLICAS` prefill engines and `DECODE_REPLICAS` decode engines. The router picks the prefill engine with the same `cache_aware` policy and the decode engine by `power_of_two` (the less loaded of two picked at random). The KV cache moves from prefill to decode over NIXL with the LIBFABRIC backend through EFA.
 
-The engine and the router are each chosen by one setting. `ENGINE` picks `engines/<ENGINE>/engine.yaml`, which serves every role; `ROUTER` picks `routers/<ROUTER>/<LAYOUT>.yaml`. This version ships `ENGINE=sglang` and `ROUTER=sgl-router`. The scripts read nothing engine-specific, so the same files run 2 aggregated engines on 2 nodes or 2 prefill and 2 decode engines of 4 GPUs each on the same 2 nodes; nothing in the templates names a node count.
+The engines are SGLang and the router is sgl-router. One template, [`engine.yaml`](engine.yaml), serves every role, and [`router-agg.yaml`](router-agg.yaml) or [`router-pd.yaml`](router-pd.yaml) is the router of the layout. The same files run 2 aggregated engines on 2 nodes or 2 prefill and 2 decode engines of 4 GPUs each on the same 2 nodes; nothing in the templates names a node count.
 
 ## How this relates to the other Ergo and PD examples
 
 | Example | What it covers |
 |---|---|
-| [`use-cases/disaggregated-inference-prefill-decode`](../../use-cases/disaggregated-inference-prefill-decode) | A lab that compares one fixed unified layout with one fixed prefill/decode layout of SGLang, for when to split prefill from decode. Its measurement harness is the base of [`measure/`](measure) here |
-| [`sglang/dsv41flash-pd-autodiscovery`](../sglang/dsv41flash-pd-autodiscovery) | DeepSeek-V4.1-Flash on B200 as prefill/decode with one engine per pod, prefill and decode scaled independently, and sgl-router discovering the engines; one set of manifests for each KV transport, NIXL over EFA or over NVLink |
-| This example | One model, Amazon Ergo, on `p6-b200.48xlarge`, any number of engines per role on one or more nodes, and the engine and the router chosen by a setting |
+| [`use-cases/disaggregated-inference-prefill-decode`](../../../use-cases/disaggregated-inference-prefill-decode) | A lab that compares one fixed unified layout with one fixed prefill/decode layout of SGLang, for when to split prefill from decode. Its measurement harness is the base of [`measure/`](measure) here |
+| [`sglang/dsv41flash-pd-autodiscovery`](../dsv41flash-pd-autodiscovery) | DeepSeek-V4.1-Flash on B200 as prefill/decode with one engine per pod, prefill and decode scaled independently, and sgl-router discovering the engines; one set of manifests for each KV transport, NIXL over EFA or over NVLink |
+| This example | One model, Amazon Ergo, on `p6-b200.48xlarge`, any number of engines per role on one or more nodes, agg and PD from one engine template |
 
 This example is a directory of its own, not an extension of the use case, for these reasons:
 
 1. **A router in front of any layout.** The use case pairs two fixed layouts (two unified replicas behind a round-robin Service, and one prefill and one decode worker). Here one router discovers the engines by label, so one template serves agg and PD at any replica count across nodes, and a layout change is one `./3.deploy.sh apply`.
-2. **Two engines behind one deploy interface, from one model and one instance type.** SGLang and vLLM (in a later change) are deployed by the same scripts for Amazon Ergo on `p6-b200.48xlarge`, which fixes the model-specific pieces (the image pins, the MoE backend, the KV cache sizing) to one tested combination instead of a parameter of the lab.
-3. **Two routers behind the same labels.** sgl-router here, llm-d's endpoint picker in a later change, both selecting the same engine labels, so an engine template does not change with the router.
-4. **Measurement inside the cluster, from NVIDIA AIPerf.** The use case drives the load from outside the cluster with its own open-loop client. Here NVIDIA AIPerf 0.15.0 runs as a Job inside the cluster, with a prompt of its own for every call; every call it makes is counted with its failure kind, a snapshot of the engine and router pods before and after the run catches a pod that changed during it, and for PD the EFA RDMA byte counters of the prefill engines' nodes show that the KV cache crossed EFA. [`measure/README.md`](measure/README.md) says how a run is decided.
-5. **Per-role KV cache sizing after CUDA-graph capture.** Each engine sizes its KV pool from the memory left after it has captured its CUDA graphs (see [Memory](#memory)), which a decode engine of Ergo needs to start at all at a fraction that leaves room for the other roles.
+2. **One model and one instance type.** The scripts serve Amazon Ergo on `p6-b200.48xlarge`, which fixes the model-specific pieces (the image pins, the MoE backend, the KV cache sizing) to one tested combination instead of a parameter of the lab.
+3. **Measurement inside the cluster, from NVIDIA AIPerf.** The use case drives the load from outside the cluster with its own open-loop client. Here NVIDIA AIPerf 0.15.0 runs as a Job inside the cluster, with a prompt of its own for every call; every call it makes is counted with its failure kind, a snapshot of the engine and router pods before and after the run catches a pod that changed during it, and for PD the EFA RDMA byte counters of the prefill engines' nodes show that the KV cache crossed EFA. [`measure/README.md`](measure/README.md) says how a run is decided.
+4. **Per-role KV cache sizing after CUDA-graph capture.** Each engine sizes its KV pool from the memory left after it has captured its CUDA graphs (see [Memory](#memory)), which a decode engine of Ergo needs to start at all at a fraction that leaves room for the other roles.
 
 `sglang/dsv41flash-pd-autodiscovery` shares the engine, the instance type and the router discovery, and its manifests scale prefill and decode independently. It is not extended either, because what this example adds sits outside its manifests: an agg layout from the same template, a choice of `TP_SIZE`, an `apply` that checks the layout fits on the given nodes before it replaces anything and fails with the scheduler's reason, the KV cache sizing per role, and the measurement with its EFA check. Adding these to it would give that directory the scripts of this one.
 
@@ -38,7 +37,7 @@ The use case's files are not changed by this example.
 
 What has to work for an arbitrary layout is a small set of properties, and the table below lists each property with the layouts that exercised it. A new layout adds a name to a cell, not a row. Every layout listed was deployed with `./3.deploy.sh apply` on one to four `p6-b200.48xlarge` nodes, with `MOE_A2A_BACKEND=none` and `MEM_FRACTION_STATIC` unset, and served a smoke load with no failed call; layouts marked with `*` also served a sweep of rates. For PD, the KV bytes are what the EFA counters of the engines' nodes moved for one request. The runs show that each layout serves correctly, not which is faster. They were made before decode engines kept memory for the sampler outside the KV pool (see [Memory](#memory)); with that, pd 1+1 at `TP_SIZE=8` passed `./4.measure.sh smoke` again, and pd 3+1 at `TP_SIZE=4` served the load described there. The current `./4.measure.sh` has passed `smoke` and `full` on pd 1+1 at `TP_SIZE=8` and `smoke` on agg 2 at `TP_SIZE=8`, and `smoke` on pd 2+2 at `TP_SIZE=4`, where the two prefill engines are on different nodes and the EFA counters of both nodes moved.
 
-| Property | Layouts that exercised it (`ENGINE=sglang`, `ROUTER=sgl-router`) | Result |
+| Property | Layouts that exercised it | Result |
 |---|---|---|
 | One engine per node (`TP_SIZE=8`), aggregated | agg 1\*, 2\*, 3, 4\* | PASS |
 | Two engines per node (`TP_SIZE=4`), aggregated | agg 4\* (2 nodes), 8 (4 nodes) | PASS |
@@ -53,7 +52,7 @@ Not covered:
 | Layouts not named in the table, such as pd 2+1 or unequal counts at `TP_SIZE=4`, and more than four nodes | Deployed by `apply` like any other layout; not checked with `./4.measure.sh` |
 | `MOE_A2A_BACKEND=deepep_v2` | Selectable; not in the matrix |
 | The steps below without `TOLERATIONS` and `NODE_NAMES`, on GPU nodes that carry only the `nvidia.com/gpu` taint | Rendered only; the nodes used carry two more taints and are shared, so every run set both |
-| A cluster created from [`architectures/amazon-eks`](../../../architectures/amazon-eks), or SageMaker HyperPod EKS | Not run. HyperPod is expected to work with `NVME_HOST_PATH=/opt/dlami/nvme` |
+| A cluster created from [`architectures/amazon-eks`](../../../../architectures/amazon-eks), or SageMaker HyperPod EKS | Not run. HyperPod is expected to work with `NVME_HOST_PATH=/opt/dlami/nvme` |
 | NCCL GIN type `5` (EFA GDA) for DeepEP v2 | Does not work; see [Notes](#notes) |
 | One engine spanning two nodes (`TP_SIZE=16`), pipeline parallelism | Not supported by these templates |
 
@@ -62,18 +61,18 @@ Not covered:
 | File | What |
 |---|---|
 | [`0.preflight.sh`](0.preflight.sh) | Checks that the cluster has Ready nodes with the GPUs and EFA devices, and that the client has the tools |
-| [`1.build-image.sh`](1.build-image.sh) | Builds the engine image for `ENGINE` and pushes it to ECR; prints the image by digest |
+| [`1.build-image.sh`](1.build-image.sh) | Builds the engine image and pushes it to ECR; prints the image by digest |
 | [`2.stage-model.sh`](2.stage-model.sh), [`model/`](model) | Copies the checkpoint from S3 to each node's instance-store NVMe once, with a DaemonSet |
 | [`3.deploy.sh`](3.deploy.sh) | Renders and applies the layout in the environment: `render` or `apply` |
 | [`4.measure.sh`](4.measure.sh), [`measure/`](measure) | Sends load through the router from an NVIDIA AIPerf Job in the cluster, checks the layout before and after and, for PD, the EFA transport, and reports a verdict: `smoke` or `full` |
 | [`5.cleanup.sh`](5.cleanup.sh) | Removes everything steps 2 to 4 created; the staged weights stay on the nodes |
-| [`engines/sglang/engine.yaml`](engines/sglang/engine.yaml) | One engine role (`agg`, `prefill` or `decode`): a Service whose labels the router matches, and a Deployment of identical engines. Its entrypoint script builds the `sglang serve` command line |
-| [`routers/sgl-router/agg.yaml`](routers/sgl-router/agg.yaml), [`routers/sgl-router/pd.yaml`](routers/sgl-router/pd.yaml) | sgl-router with namespace-scoped, read-only discovery RBAC, selecting the agg or the prefill and decode engines |
+| [`engine.yaml`](engine.yaml) | One engine role (`agg`, `prefill` or `decode`): a Service whose labels the router matches, and a Deployment of identical engines. Its entrypoint script builds the `sglang serve` command line |
+| [`router-agg.yaml`](router-agg.yaml), [`router-pd.yaml`](router-pd.yaml) | sgl-router with namespace-scoped, read-only discovery RBAC, selecting the agg or the prefill and decode engines |
 | [`docs/DESIGN.md`](docs/DESIGN.md) | Why the example is built this way |
 
 ## Prerequisites
 
-The cluster has to provide the pieces in the table. A cluster created from [`architectures/amazon-eks`](../../../architectures/amazon-eks) with `GpuInstanceType=p6-b200.48xlarge` and `GpuNodeCount` set to the number of nodes provides all of them; on any other cluster, check each row, because the example installs none of them itself.
+The cluster has to provide the pieces in the table. A cluster created from [`architectures/amazon-eks`](../../../../architectures/amazon-eks) with `GpuInstanceType=p6-b200.48xlarge` and `GpuNodeCount` set to the number of nodes provides all of them; on any other cluster, check each row, because the example installs none of them itself.
 
 | Requirement | Why | `architectures/amazon-eks` | Any other cluster |
 |---|---|---|---|
@@ -92,7 +91,7 @@ The steps need these Kubernetes permissions, where apply means get, create and p
 
 | Step | Permissions |
 |---|---|
-| 0 | get on ServiceAccounts (the namespace's `default`, to see that the namespace exists); list on nodes; the check on creating Deployments asks the API server and needs no permission of its own |
+| 0 | get on ServiceAccounts (the namespace's `default`, to see that the namespace exists); list on nodes; with `NVME_HOST_PATH` set, create, get and delete on pods, get on `pods/log` and list on events; the check on creating Deployments asks the API server and needs no permission of its own |
 | 2 | get and create on ServiceAccounts; apply on DaemonSets, and list and watch on them for `rollout status`. The Pod Identity association before it is an AWS call (`eks:CreatePodIdentityAssociation`) |
 | 3 | apply on Deployments, Services, ServiceAccounts, Roles and RoleBindings; delete by label on Deployments and Services; list on pods; list and watch on Deployments for `rollout status`. list on nodes is optional: without it the capacity check before apply is skipped |
 | 4 | get, list and watch on Deployments; get and list on pods; create, get and delete on ConfigMaps; apply, get, list and delete on Jobs; apply, delete, list and watch on DaemonSets; get on `pods/log`; create on `pods/exec`, which copies the results out and, for PD, reads the engines' launch plans and the EFA counters. get on nodes is optional: without it the snapshots carry no region |
@@ -106,8 +105,6 @@ Set the values every step shares; `WEIGHTS_S3_PREFIX` is the prefix that holds t
 export AWS_REGION=us-east-1
 export CLUSTER_NAME=my-cluster
 export NAMESPACE="${NAMESPACE:-ergo}"
-export ENGINE=sglang
-export ROUTER=sgl-router
 export ROUTER_IMAGE=lmsysorg/sgl-router@sha256:461d547638d07c7f6097d4809823239bc932a58b3af869fb3e2a4f548dee969f
 export WEIGHTS_S3_PREFIX="s3://ergo-weights-$(aws sts get-caller-identity --query Account --output text)/Amazon-FMR"
 export STAGER_ROLE_ARN="arn:aws:iam::$(aws sts get-caller-identity --query Account --output text):role/ergo-model-stager"
@@ -127,7 +124,7 @@ kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -
 
 Every script passes `NAMESPACE` to each `kubectl` call itself and never changes your kubeconfig's current context. Use a namespace of its own: `./5.cleanup.sh` removes everything in it that carries this example's labels. If Karpenter provisions the GPU nodes, give its NodePool a limit of the number of nodes you mean to use: engines that wait for GPUs are Pending pods, and Karpenter would launch nodes for them that have no staged weights.
 
-**0. Preflight.** Checks that the API server answers, that you may create Deployments in `NAMESPACE`, that at least one node of the type is Ready with 8 GPUs and 8 EFA devices, and that the tools are on the client:
+**0. Preflight.** Checks that the API server answers, that you may create Deployments in `NAMESPACE`, that at least one node of the type is Ready with 8 GPUs and 8 EFA devices, that `NVME_HOST_PATH` is a mount point on every such node `NODE_NAMES` allows (a short pod per node reads its own mount table, so a stager pod is not left waiting on a node without the NVMe), and that the tools are on the client:
 
 ```bash
 ./0.preflight.sh "$INSTANCE_TYPE" 8 8 envsubst aws docker
@@ -140,7 +137,7 @@ export ENGINE_IMAGE="$(./1.build-image.sh | tail -n 1)"
 echo "$ENGINE_IMAGE"
 ```
 
-**2. Stage the weights** on every node an engine can land on, and wait until each stager pod is Ready, which it becomes only after its copy has been checked against the S3 object count. The repository's shared stager, [`../sglang/download-model-daemonset.yaml`](../sglang/download-model-daemonset.yaml), downloads a Hugging Face repository into the Hugging Face cache layout; Ergo's weights are read from S3 and staged as a plain directory, so this example has its own stager. The first command lets the stager's ServiceAccount use the role; skip it if the association exists:
+**2. Stage the weights** on every node an engine can land on, and wait until each stager pod is Ready, which it becomes only after its copy has been checked against the S3 object count. The repository's shared stager, [`../download-model-daemonset.yaml`](../download-model-daemonset.yaml), downloads a Hugging Face repository into the Hugging Face cache layout; Ergo's weights are read from S3 and staged as a plain directory, so this example has its own stager. The first command lets the stager's ServiceAccount use the role; skip it if the association exists:
 
 ```bash
 aws eks create-pod-identity-association --cluster-name "$CLUSTER_NAME" --namespace "$NAMESPACE" --service-account model-stager --role-arn "$STAGER_ROLE_ARN"
@@ -205,8 +202,6 @@ What stays: the staged weights on each node's NVMe under `NVME_HOST_PATH/models`
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `ENGINE` | `sglang` | Engine template, `engines/<ENGINE>/engine.yaml` |
-| `ROUTER` | `sgl-router` | Router template, `routers/<ROUTER>/<LAYOUT>.yaml` |
 | `ENGINE_IMAGE`, `ROUTER_IMAGE` | (required) | Images, preferably by digest |
 | `INSTANCE_TYPE` | (required) | Node type, `p6-b200.48xlarge` |
 | `NVME_HOST_PATH` | (required; `2.stage-model.sh` defaults to `/mnt/k8s-disks/0`) | Node path of the instance-store NVMe |
@@ -284,7 +279,7 @@ Four settings come with it:
 
 ## Notes
 
-- **NCCL GIN.** DeepEP v2 moves tokens between nodes with NCCL's GPU-initiated networking (GIN), which aws-ofi-nccl provides over EFA. The engines use type `2`, aws-ofi-nccl's CPU proxy, which works on the nodes as shipped. Type `5` (EFA GDA) does not work with this example, and the templates do not offer it. Every engine's expert-parallel group is inside one node, so the engines run DeepEP v2 in direct mode, and SGLang [enables DeepEP's hybrid mode](https://github.com/sgl-project/sglang/blob/47a7e2e0a1c646e92c9e5efec4982c70f0e3c984/python/sglang/srt/layers/moe/token_dispatcher/deepep_v2.py#L122-L123) only with `--deepep-v2-mode hybrid`. DeepEP uses its unordered kernel, which works with weak signals, [only in hybrid mode](https://github.com/sgl-project/DeepEP/blob/3beb1e2116f57ec3671bf5946f024afcecd6724e/csrc/kernels/backend/nccl.cu#L81); otherwise it asks NCCL for [strong and VA signals](https://github.com/sgl-project/DeepEP/blob/3beb1e2116f57ec3671bf5946f024afcecd6724e/csrc/kernels/backend/nccl.cu#L96-L127), which aws-ofi-nccl 1.23.0's GDA backend [does not support](https://github.com/aws/aws-ofi-nccl/blob/ad3a3c25f3e8b44321d5a338dda5c442cb979119/doc/gin-getting-started.md#L56-L69). With `NCCL_GIN_TYPE=5` every engine stops at start with `GIN strong signals are required, but the GIN plugin does not support them` from [NCCL](https://github.com/NVIDIA/nccl/blob/7b83616df3ae082a1f32bb74c27458bfe8153a13/src/gin/gin_host.cc#L226-L239), with or without `EP_HYBRID_KERNEL=unordered`. A second requirement remains after the first. In DeepEP's own two-node test in hybrid mode on the same image, type 5 passed only with `EP_HYBRID_KERNEL=unordered` and `NCCL_SYM_GIN_KERNELS_ENABLE=0`, and only in a container running as root with the `SYS_ADMIN` and `IPC_LOCK` capabilities: without them GDA fails to map the EFA device's doorbell into GPU address space (`host_register_iomem failed`). The engines here run as a non-root user with every capability dropped, and the test passed with the driver's `NVreg_RegistryDwords` empty, so the `PeerMappingOverride=1` that the error message names was not needed on these nodes. In an image built on an NGC-derived base such as `lmsysorg/sglang`, the EFA installer installs only its NGC package of aws-ofi-nccl, whose plugin is `libnccl-net-ofi.so` with no `libnccl-net.so`, the name NCCL loads by default. The engines therefore set `NCCL_NET_PLUGIN=ofi`; without it NCCL uses its built-in sockets between nodes without a warning and finds no GIN backend.
+- **NCCL GIN.** DeepEP v2 moves tokens between nodes with NCCL's GPU-initiated networking (GIN), which aws-ofi-nccl provides over EFA. The engines use type `2`, aws-ofi-nccl's CPU proxy, which works on the nodes as shipped. Type `5` (EFA GDA) does not work with this example, and the templates do not offer it. Every engine's expert-parallel group is inside one node, so the engines run DeepEP v2 in direct mode, and SGLang [enables DeepEP's hybrid mode](https://github.com/sgl-project/sglang/blob/47a7e2e0a1c646e92c9e5efec4982c70f0e3c984/python/sglang/srt/layers/moe/token_dispatcher/deepep_v2.py#L122-L123) only with `--deepep-v2-mode hybrid`. DeepEP uses its unordered kernel, which works with weak signals, [only in hybrid mode](https://github.com/sgl-project/DeepEP/blob/3beb1e2116f57ec3671bf5946f024afcecd6724e/csrc/kernels/backend/nccl.cu#L81); otherwise it asks NCCL for [strong and VA signals](https://github.com/sgl-project/DeepEP/blob/3beb1e2116f57ec3671bf5946f024afcecd6724e/csrc/kernels/backend/nccl.cu#L96-L127), which aws-ofi-nccl 1.23.0's GDA backend [does not support](https://github.com/aws/aws-ofi-nccl/blob/ad3a3c25f3e8b44321d5a338dda5c442cb979119/doc/gin-getting-started.md#L56-L69). With `NCCL_GIN_TYPE=5` every engine stops at start with `GIN strong signals are required, but the GIN plugin does not support them` from [NCCL](https://github.com/NVIDIA/nccl/blob/7b83616df3ae082a1f32bb74c27458bfe8153a13/src/gin/gin_host.cc#L226-L239), with or without `EP_HYBRID_KERNEL=unordered`. A second requirement remains after the first. In DeepEP's own two-node test in hybrid mode on the same image, type 5 passed only with `EP_HYBRID_KERNEL=unordered` and `NCCL_SYM_GIN_KERNELS_ENABLE=0`, and only in a container running as root with the `SYS_ADMIN` and `IPC_LOCK` capabilities: without them GDA fails to map the EFA device's doorbell into GPU address space (`host_register_iomem failed`). The engines here run as a non-root user with every capability dropped, and the test passed with the driver's `NVreg_RegistryDwords` empty, so the `PeerMappingOverride=1` that the error message names was not needed on these nodes. In an image built on an NGC-derived base such as `lmsysorg/sglang`, the EFA installer installs only its NGC package of aws-ofi-nccl, whose plugin is `libnccl-net-ofi.so` with no `libnccl-net.so`, the name NCCL loads by default. The shared [`Dockerfile.efa`](../Dockerfile.efa) and the engines therefore set `NCCL_NET_PLUGIN=ofi`; without it NCCL uses its built-in sockets between nodes without a warning and finds no GIN backend.
 - **Container hardening.** The engines run as the image's `ubuntu` user (uid 1000) with every Linux capability dropped and the runtime's default seccomp profile; the router runs as uid 65532 with a read-only root filesystem. The harness Job's container runs as the AIPerf image's non-root user (uid 1000); it drops every capability, uses the default seccomp profile, cannot escalate privileges and mounts no Kubernetes credentials. No `IPC_LOCK` is needed: libfabric pins the memory GPUDirect RDMA registers within the container runtime's memlock limit, which on the nodes used was unlimited. If `ulimit -l` in an engine prints a number on your nodes, raise the runtime's limit. `kubectl cp` into an engine fails, because `tar` cannot set the files' owner; stream a file in with `kubectl exec -i` instead.
 - **Start-up.** A cold start (weights from NVMe, then CUDA-graph capture) took about 6 minutes per layout, from `./3.deploy.sh apply` to every engine Ready; the startup probe allows up to an hour, and `progressDeadlineSeconds` is 4200 on the engines and the router, so image pull time fits too.
 - **Layout changes are not rolling.** `apply` deletes the engines of a role the new layout does not use, or of another `TP_SIZE`, before it creates the new ones, and an engine Deployment replaces its pods one at a time without a surge (an engine holds all its GPUs). A change of layout, or of a one-replica role, leaves the router without that role for a cold start.

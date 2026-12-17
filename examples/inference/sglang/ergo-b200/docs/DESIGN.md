@@ -1,6 +1,6 @@
 # Design of the Ergo on p6-b200 example
 
-The [README](../README.md) says how to run this example. This document says why it is built the way it is: what each part is responsible for, which alternatives were compared, and what a later change (another engine, another router) has to touch. Each decision is written as the decision, the options compared, and the reason.
+The [README](../README.md) says how to run this example. This document says why it is built the way it is: what each part is responsible for and which alternatives were compared. Each decision is written as the decision, the options compared, and the reason.
 
 ## Scope
 
@@ -18,7 +18,7 @@ The [README](../README.md) says how to run this example. This document says why 
 | Engine | One Deployment and one Service per role: `ergo-b200-agg`, or `ergo-b200-prefill` and `ergo-b200-decode` | Runs SGLang on `TP_SIZE` GPUs and `TP_SIZE` EFA devices of one node |
 | Router | Deployment `ergo-b200-router` | Discovers the engines by label through the Kubernetes API and sends each request to an engine (agg) or to a prefill and a decode engine (PD) |
 | Weight stager | DaemonSet from [`2.stage-model.sh`](../2.stage-model.sh) | Copies the weights from S3 to each node's instance-store NVMe once, and marks the copy as complete |
-| Measurement | A Job named after the run and, for PD, DaemonSet `efa-counter-reader` | Sends load through the router with NVIDIA AIPerf from inside the cluster, counts every call by failure kind, checks that no engine or router pod changed and, for PD, confirms that the KV cache crossed EFA (D9) |
+| Measurement | A Job named after the run and, for PD, DaemonSet `efa-counter-reader` | Sends load through the router with NVIDIA AIPerf from inside the cluster, counts every call by failure kind, checks that no engine or router pod changed and, for PD, confirms that the KV cache crossed EFA (D8) |
 
 A request in PD goes to the router, then to a prefill engine, which computes the prompt's KV cache and writes it into the decode engine's GPU memory with NIXL over EFA (thick dashed line), then to the decode engine, which generates the tokens. Decode finds prefill's KV transfer endpoint on prefill's bootstrap port 8998, on the prefill pod IP.
 
@@ -29,7 +29,7 @@ A request in PD goes to the router, then to a prefill engine, which computes the
 | Option | What it gives | Why not here |
 |---|---|---|
 | **Deployment per role + label discovery (chosen)** | Runs on any EKS cluster with the NVIDIA and EFA device plugins; each role scales on its own; same shape as the single-node siblings | - |
-| LeaderWorkerSet / llm-d `DisaggregatedSet` | Rolls prefill and decode out as one version and can copy the whole topology (`slices`); [llm-d's current P/D guide](https://github.com/llm-d/llm-d/blob/3ad35e52af262ba05dab97df876749fda8905ec3/guides/pd-disaggregation/README.md) uses it | Needs the LeaderWorkerSet controller with the `DisaggregatedSet` API, which a cluster may not run. Its main gain, an engine that spans nodes, is outside the scope. It is the right base for the llm-d router (see D8) |
+| LeaderWorkerSet | Starts a group of pods with stable names as one unit and rolls the group out as one version | Needs the LeaderWorkerSet controller, which a cluster may not run. Its main gain, an engine that spans nodes, is outside the scope |
 | Ray Serve LLM | Autoscaling and multi-model serving | [Its SGLang backend](https://github.com/ray-project/ray/blob/5f28d23ce3a9fc3eeb85130a0c99afc1d6cc7f9a/doc/source/serve/llm/user-guides/sglang.md) is in early development and does not integrate prefill disaggregation, wide expert parallelism or multiple engine replicas. SGLang itself does not use Ray: its workers talk over `torch.distributed` and NCCL |
 | One engine across nodes (`--nnodes 2`) | One bigger engine | Needs stable pod names (a StatefulSet or LeaderWorkerSet) for `--dist-init-addr`. In a separate run on the same image, the same load took at least twice as long as on two TP 8 engines on the same two nodes |
 
@@ -37,16 +37,16 @@ A request in PD goes to the router, then to a prefill engine, which computes the
 
 ## D2. The engine's command line lives in the engine template
 
-**Decision.** [`engines/sglang/engine.yaml`](../engines/sglang/engine.yaml) builds the SGLang argv inside the container, as a bash array, and starts SGLang with `exec`. `3.deploy.sh` passes values only.
+**Decision.** [`engine.yaml`](../engine.yaml) builds the SGLang argv inside the container, as a bash array, and starts SGLang with `exec`. `3.deploy.sh` passes values only.
 
 ![Who knows what: 3.deploy.sh, the templates and the contract between them](diagrams/contract.drawio.svg)
 
-| Option | Where SGLang knowledge lives | Swapping the engine means |
+| Option | Where SGLang knowledge lives | Changing an SGLang flag means |
 |---|---|---|
-| **Template builds the argv (chosen)** | `engine.yaml` only | Adding `engines/<engine>/engine.yaml` and selecting it with `ENGINE` |
-| The deploy script builds the argv and inlines it into the manifest | Split between the script (flags) and `engine.yaml` (ports, probes, environment) | Editing the script itself. A port is then stated in two files |
-| A generator program writes the whole manifest | The generator | Rewriting the generator. This suits a harness that sweeps many configurations; it does not leave a template to swap |
-| The argv script in a ConfigMap | A script file | Replacing the script. It allows `render` to print the final argv, but adds an object that the siblings do not have |
+| **Template builds the argv (chosen)** | `engine.yaml` only | Editing `engine.yaml` |
+| The deploy script builds the argv and inlines it into the manifest | Split between the script (flags) and `engine.yaml` (ports, probes, environment) | Editing the script, and the template when the flag names a port; a port is then stated in two files |
+| A generator program writes the whole manifest | The generator | Editing the generator. This suits a harness that sweeps many configurations |
+| The argv script in a ConfigMap | A script file | Editing the script. It allows `render` to print the final argv, but adds an object that the siblings do not have |
 
 **Why one router template per layout.** sgl-router turns on PD mode when both `--prefill-selector` and `--decode-selector` are given, and the router image has no shell to choose its flags at start. So each layout has its own template, and the two differ only in the selector flags and in PD's `--decode-policy`.
 
@@ -56,7 +56,7 @@ A request in PD goes to the router, then to a prefill engine, which computes the
 
 ## D3. The contract between the parts
 
-Any engine template plugs in if it keeps these:
+The scripts, the router and the measurement rely on these:
 
 | Item | Value | Who relies on it |
 |---|---|---|
@@ -64,10 +64,9 @@ Any engine template plugs in if it keeps these:
 | HTTP port | 30000, one port per Service | The router: sgl-router dials the first port of each EndpointSlice, and an EndpointSlice does not keep the Service's port order |
 | Readiness | `/ready` | The router admits only Ready pods |
 | Labels | `app=ergo-b200`, `component=<agg, prefill, decode>`, and `tp-size` on the engine Deployments | Router selectors, the spread constraints, `3.deploy.sh`, `4.measure.sh`, `5.cleanup.sh` |
-| llm-d label | `llm-d.ai/role=<prefill-decode, prefill, decode>` | llm-d's endpoint picker; the values are [llm-d's own](https://github.com/llm-d/llm-d-inference-scheduler/blob/d22b12ac0b930fbc0011456ac014ecf62246311d/pkg/epp/framework/plugins/scheduling/filter/bylabel/roles.go#L18-L35) |
 | Devices | `TP_SIZE` GPUs and `TP_SIZE` EFA devices of one node | Placement and the KV transfer |
 
-`component` is the key the [disaggregated inference use case](../../../use-cases/disaggregated-inference-prefill-decode) uses, so its harness selects these engines with the same settings.
+`component` is the key the [disaggregated inference use case](../../../../use-cases/disaggregated-inference-prefill-decode) uses, so its harness selects these engines with the same settings.
 
 ## D4. Checking that a layout fits: the real scheduler decides
 
@@ -109,18 +108,7 @@ DeepEP v2 between nodes uses NCCL's GPU-initiated networking (GIN). The engines 
 - **Agg engines request EFA devices too.** An agg layout moves no KV cache between engines, but one engine template for every role keeps a switch to PD from needing different node resources.
 - **At `TP_SIZE=4`, GPUs and EFA devices of an engine are not aligned.** On `p6-b200.48xlarge` each PCIe switch holds two GPUs and two EFA devices, and the NVIDIA and EFA device plugins hand them out independently, so an engine that owns half the node gets EFA devices from any switch. In a `TP_SIZE=4` PD 3+3 run on three nodes, NIXL's start-up line (`N of 4 device(s) reach their accelerator through a PCIe switch`) gave 3, 3, 0, 3, 0 and 3 for the six engines; the two with 0 had all four EFA devices on the other NUMA node. The three prefill engines, with 3, 0 and 3 aligned devices, took 51, 55 and 52 ms on average to send a 2.7K-token prompt's KV cache; longer prompts move more bytes and may show more. Aligning them needs Dynamic Resource Allocation with a shared `pcieRoot` constraint, which these templates do not use. At `TP_SIZE=8` an engine owns all devices of its node.
 
-## D8. Swapping the engine or the router later
-
-| Swap | What changes | What stays |
-|---|---|---|
-| SGLang to vLLM | `engines/vllm/engine.yaml`, selected with `ENGINE=vllm`. vLLM's NIXL connector addresses its peer by pod IP and side-channel port, so it works across nodes. | `3.deploy.sh`, the labels, the router templates' selectors |
-| sgl-router to llm-d | `routers/llm-d/`, selected with `ROUTER=llm-d`: the router templates are replaced by llm-d's endpoint picker and an `InferencePool` over the same labels; on the decode engines a routing sidecar is added. For the role-aware rollout and slices, llm-d's guide puts the engines in a `DisaggregatedSet`, which replaces the engine Deployments with LeaderWorkerSets | The engine argv and the contract of D3 |
-
-The measurement sends OpenAI completions requests through the router, which either engine serves; the EFA check reads SGLang's launch flags and would need vLLM's.
-
-vLLM itself ships no production router that chooses among several prefill and decode instances, so a multi-node vLLM PD layout needs llm-d.
-
-## D9. One measurement path: `4.measure.sh smoke` and `full`
+## D8. One measurement path: `4.measure.sh smoke` and `full`
 
 **Decision.** One script sends load and checks the result, in two sizes. `smoke` runs one rate for 30 seconds and answers "does this layout serve, and for PD did the KV cache cross EFA". `full` runs several rates and answers "how does it behave as load rises". Both run the same AIPerf Job inside the cluster and the same verdict.
 
@@ -132,7 +120,7 @@ vLLM itself ships no production router that chooses among several prefill and de
 
 The load generator is NVIDIA AIPerf 0.15.0, run from NVIDIA's AIPerf image pinned by digest, one `aiperf profile` per rate. AIPerf synthesizes 100 prompts unless told otherwise and sends them again in turn, so each rate asks for one prompt per call it can send, and each run starts from a new seed: a repeated prompt would be served largely from the engines' prefix cache. The Job generates the load, reads only the router's `/metrics` besides, and holds no Kubernetes credentials; the snapshots, the EFA check, the post-processing and the verdict run on the client with the client's kubectl. Every profiling call counts, finished or not, and each failed call is classified: the router ended it after its stream idle timeout with no chunk (a queue that outgrows the offered rate), the router answered 503 with no engine to send to (its circuit breaker open), or something else, which makes the rate invalid. Both router settings are read from the router Deployment, so the grace period after a rate's window and the wait between rates follow them. A rate is also invalid when AIPerf failed, is not the pinned version, made clearly fewer calls than the rate asks for, sent a prompt twice, cancelled a call still open after the grace period, or had a successful call return less than half the requested output. AIPerf's warnings that its own event loop or CPU fell behind do not invalidate a rate; they are kept with the rate together with the longest stall they report, because a stall inflates the times of the calls open during it by about its length and a reader needs it next to the worst gap. Before the first rate the Job waits until the router has registered every serving engine and answers a one-token completion, and a Job that cannot start a rate stops the run with no verdict. `smoke` also fails on any failed call. A snapshot of the engine and router pods before and after the run fails it when a pod that was serving before was replaced, restarted, stopped, deleted or no longer Ready, or a pod started serving, or the router's arguments or image changed. For PD the EFA RDMA byte counters of the engines' nodes are read before the first rate and after the last (`measure/verify_transport.py`), and the counters of every node that hosts a prefill engine must have moved, since a KV transfer counts on the sending node; the rates' own requests are the traffic. The counters are per node, so another EFA user on those nodes would count too. The counters are visible only from the host network namespace, so the counter DaemonSet runs with `hostNetwork: true`, exists only during a PD measurement, and is deleted when it ends. `measure/verdict.py` is the one place the verdict is decided.
 
-## D10. Security defaults
+## D9. Security defaults
 
 - The engines run as the image's non-root user with every capability dropped and the runtime's default seccomp profile. No `IPC_LOCK` is needed: libfabric pins GPUDirect RDMA memory within the container runtime's memlock limit, which was unlimited on the validated nodes.
 - The router runs as a non-root user with a read-only root filesystem. Its Role allows reading pods, Services and EndpointSlices in its own namespace only.
