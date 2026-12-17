@@ -28,7 +28,8 @@ k delete serviceaccount,role,rolebinding -l app=ergo-harness --ignore-not-found
 k delete configmap ergo-harness ergo-harness-lock --ignore-not-found
 k delete daemonset efa-counter-reader --ignore-not-found
 k delete daemonset -l app=model-stager --ignore-not-found
-pods='app in (ergo-b200, ergo-b200-router, ergo-b200-tempo, ergo-harness, efa-counter-reader, model-stager)'
+k delete pod -l app=ergo-preflight --ignore-not-found
+pods='app in (ergo-b200, ergo-b200-router, ergo-b200-tempo, ergo-harness, efa-counter-reader, model-stager, ergo-preflight)'
 if [ -n "$(k get pods -l "$pods" -o name)" ]; then
     k wait --for=delete pod -l "$pods" --timeout=10m
 fi

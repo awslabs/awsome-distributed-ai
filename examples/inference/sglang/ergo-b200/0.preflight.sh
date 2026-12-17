@@ -27,7 +27,8 @@
 #     launched (with Karpenter or an auto-scaling group at zero, start the
 #     node first). Other nodes of the type that fall short are listed as
 #     WARN lines and do not fail the check.
-#   - when NVME_HOST_PATH is set: on every such node that NODE_NAMES allows
+#   - NVME_HOST_PATH (default /mnt/k8s-disks/0, as in 2.stage-model.sh): on
+#     every such node that NODE_NAMES allows
 #     (every one when it is unset), the path is a mount point, which a short
 #     pod per node reads from its own mount table. A path that is missing, or
 #     a directory on the root volume, would hold the weight stager's pod on
@@ -117,7 +118,8 @@ fi
 # mounts) and prints the line of its own mount table for it. Field 4 of that
 # line is the directory of the source filesystem the path is; "/" means the
 # path is the root of a filesystem mounted there.
-if [[ -n "${NVME_HOST_PATH:-}" ]] && (( listed && qualified > 0 )); then
+NVME_HOST_PATH="${NVME_HOST_PATH:-/mnt/k8s-disks/0}"
+if (( listed && qualified > 0 )); then
     default_tolerations='[{key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}]'
     tolerations="${TOLERATIONS:-$default_tolerations}"
     if [[ ! "${NVME_HOST_PATH}" =~ ^/[A-Za-z0-9._/-]*$ ]]; then
@@ -128,10 +130,14 @@ if [[ -n "${NVME_HOST_PATH:-}" ]] && (( listed && qualified > 0 )); then
         fail "nvme: no node of NODE_NAMES is among the nodes that passed above"
     else
         trap 'kubectl -n "${namespace}" delete pod -l app=ergo-preflight --ignore-not-found --wait=false >/dev/null 2>&1' EXIT
-        kubectl -n "${namespace}" delete pod -l app=ergo-preflight --ignore-not-found --wait=true >/dev/null
+        # A pod left by an earlier run would answer with that run's mount table.
+        if ! err="$(kubectl -n "${namespace}" delete pod -l app=ergo-preflight --ignore-not-found --wait=true 2>&1 >/dev/null)"; then
+            fail "nvme: could not delete the check pods of an earlier run: ${err}"
+            candidates=()
+        fi
         i=0
         for node in "${candidates[@]}"; do
-            if ! err="$(kubectl -n "${namespace}" apply -f - 2>&1 >/dev/null <<EOF
+            if ! err="$(kubectl -n "${namespace}" create -f - 2>&1 >/dev/null <<EOF
 apiVersion: v1
 kind: Pod
 metadata:
@@ -176,7 +182,11 @@ EOF
                 fail "nvme ${node}: ${NVME_HOST_PATH} could not be read (pod ${phase:-missing} after ${CHECK_WAIT_S} s${why:+; ${why}})"
                 continue
             fi
-            read -r root fstype source < <(kubectl -n "${namespace}" logs "${pod}" 2>/dev/null)
+            if ! line="$(kubectl -n "${namespace}" logs "${pod}" 2>&1)" || [[ -z "${line}" ]]; then
+                fail "nvme ${node}: could not read the check pod's result: ${line:-empty log}"
+                continue
+            fi
+            read -r root fstype source <<<"${line}"
             if [[ "${root}" == / ]]; then
                 pass "nvme ${node}: ${NVME_HOST_PATH} is a mount point (${fstype} on ${source})"
             else
@@ -184,8 +194,6 @@ EOF
             fi
         done
     fi
-elif [[ -z "${NVME_HOST_PATH:-}" ]]; then
-    warn "nvme: NVME_HOST_PATH is not set, so the mount on the nodes is not checked"
 fi
 
 if (( failed )); then

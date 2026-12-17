@@ -39,7 +39,10 @@ def trace_join(post, before, trace):
     """(reasons, status, summary) of the trace check: every successful call has a span from each
     serving role, and every span comes from a pod that was serving the role its service name says.
     A trace.json that is missing or not of the shape trace_query.py writes is trace_missing."""
-    pods = serving_pods(before)
+    try:
+        pods = serving_pods(before)
+    except (AttributeError, TypeError, KeyError):
+        return ["trace_missing"], "MISSING", {"roles": []}
     roles = sorted(set(pods.values()))
     if post is None or not isinstance(post.get("rates"), dict):
         # Already postprocess_missing: there is no list of successful calls to check against.

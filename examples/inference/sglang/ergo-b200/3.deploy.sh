@@ -279,7 +279,7 @@ case "$action" in
         # engines that export to Tempo.
         if [ "$TRACE" = on ]; then
             k rollout status deployment/ergo-b200-tempo --timeout=5m
-        else
+        elif [ -n "$(k get deployment,service -l app=ergo-b200-tempo -o name)" ]; then
             k delete deployment,service,configmap,networkpolicy -l app=ergo-b200-tempo --ignore-not-found
         fi
         ;;

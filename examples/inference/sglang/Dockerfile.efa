@@ -47,7 +47,8 @@ ENV LD_LIBRARY_PATH="/opt/amazon/ofi-nccl/lib:/opt/amazon/efa/lib:/opt/amazon/op
 # base built from NGC (CUDA and NCCL from NVIDIA's packages), the installer
 # installs aws-ofi-nccl's NGC package, which ships only libnccl-net-ofi.so;
 # without this setting NCCL then uses its built-in sockets between nodes and
-# prints no warning. Every aws-ofi-nccl package ships libnccl-net-ofi.so.
+# prints no warning. aws-ofi-nccl always installs libnccl-net-ofi.so
+# (src/Makefile.am), so the name resolves with either package.
 ENV NCCL_NET_PLUGIN=ofi
 ENV FI_PROVIDER=efa
 ENV FI_EFA_USE_DEVICE_RDMA=1

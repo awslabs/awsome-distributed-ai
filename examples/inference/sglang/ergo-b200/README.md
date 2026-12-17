@@ -92,11 +92,11 @@ The steps need these Kubernetes permissions, where apply means get, create and p
 
 | Step | Permissions |
 |---|---|
-| 0 | get on ServiceAccounts (the namespace's `default`, to see that the namespace exists); list on nodes; with `NVME_HOST_PATH` set, create, get and delete on pods, get on `pods/log` and list on events; the check on creating Deployments asks the API server and needs no permission of its own |
+| 0 | get on ServiceAccounts (the namespace's `default`, to see that the namespace exists); list on nodes; create, get, list and delete on pods, get on `pods/log` and list on events, for the `NVME_HOST_PATH` check; the check on creating Deployments asks the API server and needs no permission of its own |
 | 2 | get and create on ServiceAccounts; apply on DaemonSets, and list and watch on them for `rollout status`. The Pod Identity association before it is an AWS call (`eks:CreatePodIdentityAssociation`) |
 | 3 | apply on Deployments, Services, ServiceAccounts, Roles and RoleBindings, and with `TRACE=on` on ConfigMaps and NetworkPolicies; delete by label on Deployments and Services, and on ConfigMaps and NetworkPolicies to remove Tempo; list on pods; list and watch on Deployments for `rollout status`. list on nodes is optional: without it the capacity check before apply is skipped |
 | 4 | get, list and watch on Deployments; get and list on pods; create, get and delete on ConfigMaps; apply, get, list and delete on Jobs; apply, delete, list and watch on DaemonSets; get on `pods/log`; create on `pods/exec`, which copies the results out and, for PD, reads the engines' launch plans and the EFA counters. get on nodes is optional: without it the snapshots carry no region |
-| 5 | delete by label on Deployments, Services, ServiceAccounts, Roles, RoleBindings, ConfigMaps, NetworkPolicies, Jobs and DaemonSets; delete on ConfigMaps; list and watch on pods |
+| 5 | delete by label on Deployments, Services, ServiceAccounts, Roles, RoleBindings, ConfigMaps, NetworkPolicies, Jobs, DaemonSets and pods (the preflight check pods); delete on ConfigMaps; list and watch on pods |
 
 ## Steps
 
@@ -125,7 +125,7 @@ kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -
 
 Every script passes `NAMESPACE` to each `kubectl` call itself and never changes your kubeconfig's current context. Use a namespace of its own: `./5.cleanup.sh` removes everything in it that carries this example's labels. If Karpenter provisions the GPU nodes, give its NodePool a limit of the number of nodes you mean to use: engines that wait for GPUs are Pending pods, and Karpenter would launch nodes for them that have no staged weights.
 
-**0. Preflight.** Checks that the API server answers, that you may create Deployments in `NAMESPACE`, that at least one node of the type is Ready with 8 GPUs and 8 EFA devices, that `NVME_HOST_PATH` is a mount point on every such node `NODE_NAMES` allows (a short pod per node reads its own mount table, so a stager pod is not left waiting on a node without the NVMe), and that the tools are on the client:
+**0. Preflight.** Checks that the API server answers, that you may create Deployments in `NAMESPACE`, that at least one node of the type is Ready with 8 GPUs and 8 EFA devices, that `NVME_HOST_PATH` is a mount point on every such node `NODE_NAMES` allows (a short pod per node reads its own mount table), and that the tools are on the client:
 
 ```bash
 ./0.preflight.sh "$INSTANCE_TYPE" 8 8 envsubst aws docker
@@ -219,7 +219,7 @@ What stays: the staged weights on each node's NVMe under `NVME_HOST_PATH/models`
 | `CHUNKED_PREFILL_SIZE` | SGLang decides; with `deepep_v2`, `8192` at `TP_SIZE=8` and `4096` at `TP_SIZE=4` | Prefill chunk of agg and prefill engines |
 | `MOE_A2A_BACKEND` | `none` | MoE token exchange inside each engine: `none` or `deepep_v2` (DeepEP v2 in direct mode, on GIN type `2`) |
 | `KV_CACHE_DTYPE` | (required) | KV cache data type, `fp8_e4m3` for Ergo |
-| `TRACE` | `off` | `3.deploy.sh` only: `on` also deploys Grafana Tempo (`tempo.yaml`) in the namespace, and every engine exports an OpenTelemetry span per call to it, named `sglang-<role>` and tagged with the call's `rid` and the engine's pod name. `off` deploys no Tempo and removes one left by an earlier `on`. See [Tracing](#tracing) |
+| `TRACE` | `off` | `3.deploy.sh` only: `on` also deploys Grafana Tempo (`tempo.yaml`) in the namespace, and every engine exports the OpenTelemetry spans of each call to it under the service name `sglang-<role>`, tagged with the call's `rid` and the engine's pod name. `off` deploys no Tempo and removes one left by an earlier `on`. See [Tracing](#tracing) |
 | `CPU_PER_ENGINE`, `MEMORY_PER_ENGINE` | `32`, `256Gi` | Pod requests per engine |
 | `TOLERATIONS` | the `nvidia.com/gpu` taint | Tolerations for every pod |
 | `NODE_NAMES` | any node of `INSTANCE_TYPE` | `kubernetes.io/hostname` values of the nodes the pods may land on |
@@ -235,7 +235,7 @@ What stays: the staged weights on each node's NVMe under `NVME_HOST_PATH/models`
 
 ## Tracing
 
-Tracing shows, call by call, which prefill and which decode engine served a request. It is off by default, because recording a span for every call lengthens the engines' inter-token latency under load. Use it for a short check, not for a measurement:
+Tracing shows, call by call, which prefill and which decode engine served a request. It is off by default, because recording a span for every call lengthens the engines' inter-token latency under load. Use it for a short check, not for a measurement. Each change of `TRACE` changes the engines' pod template, so `apply` restarts every engine, with a cold start (about 6 minutes) during which a one-replica role does not serve:
 
 ```bash
 TRACE=on ./3.deploy.sh apply
@@ -246,7 +246,7 @@ TRACE=off ./3.deploy.sh apply
 
 With `TRACE=on`, `3.deploy.sh` also applies `tempo.yaml`: a single Grafana Tempo pod, pinned by digest, running as Tempo's own non-root user with a read-only root file system, its spans in an emptyDir, and a NetworkPolicy that lets only the engines send spans (port 4317) and only the measurement Job read them (port 3200), where the cluster's network plugin enforces NetworkPolicy. The engines' `TRACE_ENDPOINT` points at it, and each engine starts SGLang with `--enable-trace --otlp-traces-endpoint ergo-b200-tempo:4317 --otlp-service-name sglang-<role>` and `OTEL_RESOURCE_ATTRIBUTES=k8s.pod.name=<pod>`.
 
-`4.measure.sh` needs no setting of its own: it reads from the engines whether they trace. When they do, the Job asks Tempo, after the rates, for the spans of every successful call by the `rid` AIPerf gave it, and the run FAILs unless every successful call has a span from each serving role (`agg`, or `prefill` and `decode`), each from a pod that was serving that role when the run started. `result.json` gives `trace_status` (`JOINED`, `NOT_JOINED`, `MISSING`, `NOT_CHECKED`, or `n/a` when the engines do not trace), and `trace` the number of calls checked, the spans per pod and examples of any problem. A `full` run on traced engines prints a warning. `./5.cleanup.sh` removes Tempo with the rest.
+`4.measure.sh` needs no setting of its own: it reads from the engines whether they trace. When they do, the Job asks Tempo, after the rates, for the spans of every successful call by the `rid` AIPerf gave it, and the run FAILs unless every successful call has a span from each serving role (`agg`, or `prefill` and `decode`), each from a pod that was serving that role when the run started. `result.json` gives `trace_status` (`JOINED`, `NOT_JOINED`, `MISSING`, `NOT_CHECKED`, or `n/a` when the engines do not trace), and `trace` the number of calls checked, the spans per pod and examples of any problem. A `full` run on traced engines prints a warning; the Job asks Tempo once per successful call, eight at a time, within `MEASURE_TRACE_WAIT_S`, so a `full` run needs a larger value or its calls not yet asked count as missing. `./5.cleanup.sh` removes Tempo with the rest.
 
 The join is by attribute, not by trace: AIPerf sends no `traceparent`, so a PD call leaves one trace per role, and the two are matched by the `rid` attribute that sgl-router forwards unchanged to both legs.
 
@@ -305,4 +305,4 @@ Four settings come with it:
 - **Container hardening.** The engines run as the image's `ubuntu` user (uid 1000) with every Linux capability dropped and the runtime's default seccomp profile; the router runs as uid 65532 with a read-only root filesystem. The harness Job's container runs as the AIPerf image's non-root user (uid 1000); it drops every capability, uses the default seccomp profile, cannot escalate privileges and mounts no Kubernetes credentials. No `IPC_LOCK` is needed: libfabric pins the memory GPUDirect RDMA registers within the container runtime's memlock limit, which on the nodes used was unlimited. If `ulimit -l` in an engine prints a number on your nodes, raise the runtime's limit. `kubectl cp` into an engine fails, because `tar` cannot set the files' owner; stream a file in with `kubectl exec -i` instead.
 - **Start-up.** A cold start (weights from NVMe, then CUDA-graph capture) took about 6 minutes per layout, from `./3.deploy.sh apply` to every engine Ready; the startup probe allows up to an hour, and `progressDeadlineSeconds` is 4200 on the engines and the router, so image pull time fits too.
 - **Layout changes are not rolling.** `apply` deletes the engines of a role the new layout does not use, or of another `TP_SIZE`, before it creates the new ones, and an engine Deployment replaces its pods one at a time without a surge (an engine holds all its GPUs). A change of layout, or of a one-replica role, leaves the router without that role for a cold start.
-- **Network access.** The engines and the router accept traffic from any pod in the cluster: the example has no NetworkPolicy. In a shared cluster, add one that admits to the engines only the router (port 30000) and the other engines of the layout (decode reaches prefill's bootstrap port 8998), and to the router (port 30080) only your clients and the harness. The KV transfer over EFA does not pass through the pod network.
+- **Network access.** The engines and the router accept traffic from any pod in the cluster: the example has no NetworkPolicy. In a shared cluster, add one that admits to the engines only the router (port 30000) and the other engines of the layout (decode reaches prefill's bootstrap port 8998), and to the router (port 30080) only your clients and the harness. With `TRACE=on`, `tempo.yaml` adds a NetworkPolicy for Tempo itself: the engines send spans to it on port 4317 and the harness reads them on port 3200, and a policy of your own has to admit both. The KV transfer over EFA does not pass through the pod network.
