@@ -3,14 +3,14 @@
 #
 # Amazon Ergo on p6-b200.48xlarge nodes: one engine role (agg, prefill or decode)
 # as a Deployment of REPLICAS identical engines, plus the Service the router
-# discovers them through. ../../3.deploy.sh renders this file once per role of the chosen
+# discovers them through. 3.deploy.sh renders this file once per role of the chosen
 # layout; nothing here is specific to a node count.
 #
 #   ROLE=agg      chunked-prefill engines, each serving whole requests
 #   ROLE=prefill  PD prefill engines; their KV cache leaves over NIXL LIBFABRIC (EFA)
 #   ROLE=decode   PD decode engines; the prefill engine writes the KV cache into them
 #
-# Placeholders are ${TPL_*} and are filled by ../../3.deploy.sh, which does not
+# Placeholders are ${TPL_*} and are filled by 3.deploy.sh, which does not
 # interpret the SGLang tunables (KV_CACHE_DTYPE, MOE_A2A_BACKEND,
 # MEM_FRACTION_STATIC, CHUNKED_PREFILL_SIZE, DECODE_MAX_RUNNING_REQUESTS):
 # their defaults, validation and derivations live in the container env below
@@ -406,7 +406,7 @@ spec:
         emptyDir:
           medium: Memory
           sizeLimit: 64Gi
-      # Staged by ../../2.stage-model.sh on every node an engine can land on.
+      # Staged by 2.stage-model.sh on every node an engine can land on.
       - name: models
         hostPath:
           path: ${TPL_NVME_HOST_PATH}/models

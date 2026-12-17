@@ -18,6 +18,7 @@ The [README](../README.md) says how to run this example. This document says why 
 | Engine | One Deployment and one Service per role: `ergo-b200-agg`, or `ergo-b200-prefill` and `ergo-b200-decode` | Runs SGLang on `TP_SIZE` GPUs and `TP_SIZE` EFA devices of one node |
 | Router | Deployment `ergo-b200-router` | Discovers the engines by label through the Kubernetes API and sends each request to an engine (agg) or to a prefill and a decode engine (PD) |
 | Weight stager | DaemonSet from [`2.stage-model.sh`](../2.stage-model.sh) | Copies the weights from S3 to each node's instance-store NVMe once, and marks the copy as complete |
+| Trace store (optional) | Deployment `ergo-b200-tempo`, only with `TRACE=on` | Keeps the engines' spans so that the measurement can match each call to the engines that served it (D10) |
 | Measurement | A Job named after the run and, for PD, DaemonSet `efa-counter-reader` | Sends load through the router with NVIDIA AIPerf from inside the cluster, counts every call by failure kind, checks that no engine or router pod changed and, for PD, confirms that the KV cache crossed EFA (D8) |
 
 A request in PD goes to the router, then to a prefill engine, which computes the prompt's KV cache and writes it into the decode engine's GPU memory with NIXL over EFA (thick dashed line), then to the decode engine, which generates the tokens. Decode finds prefill's KV transfer endpoint on prefill's bootstrap port 8998, on the prefill pod IP.
@@ -127,3 +128,21 @@ The load generator is NVIDIA AIPerf 0.15.0, run from NVIDIA's AIPerf image pinne
 - The weight stager runs as root because the host directory is root-owned, with every capability dropped and a read-only root filesystem.
 - The harness Job runs NVIDIA's AIPerf image, pinned by digest, as its non-root user with every capability dropped, so it needs egress to `nvcr.io` and installs nothing at start. It mounts no ServiceAccount token. The EFA counter readers run on the host network only while a PD measurement runs.
 - The example ships no NetworkPolicy. The README says which flows a policy has to admit: the router to the engines on 30000, decode to prefill on 8998, and clients to the router on 30080. The KV transfer over EFA does not use the pod network.
+
+## D10. Tracing: optional, off by default, checked by the verdict
+
+**Decision.** `TRACE=on|off` in `3.deploy.sh`, default `off`. With `on`, Tempo is deployed in the namespace, the engines export their spans to it, and `4.measure.sh` adds a check to the verdict: every successful call has a span from each serving role, each from a pod that served that role. With `off`, the rendered manifests differ from a build without tracing only by one empty environment variable, `TRACE_ENDPOINT`.
+
+**Why.** Tracing is the one way to show which engine pair served each call. But it costs latency: on pd 1+1 at `TP_SIZE=8`, the mean inter-token latency was 6 to 9% higher with tracing at 16 requests per second, and 43 to 45% higher at 32 requests per second, than the same runs without it. So a measurement cannot run with it on. A short smoke run with it on, separate from the measurement, gives the evidence without changing the numbers.
+
+| Option | Pros | Cons |
+|---|---|---|
+| Optional, off by default, checked by the verdict (chosen) | Measurements are unaffected; the check is part of the same PASS/FAIL; no CRD, no cluster-scoped object, no Collector | One more Deployment while it is on; the check needs Tempo up |
+| Always on | Every run carries the evidence | Raises inter-token latency under load, so every measurement would be off |
+| An OpenTelemetry Collector with the `k8sattributes` processor | Pod and node names without touching the engines | A Role that lists pods, one more component; the engines' own resource attributes already carry the pod name |
+| Tempo's tag-values API (`/api/v2/search/tag/span.rid/values`) instead of a search per call | One query per role | On hardware it returned 143 and 141 of 205 rids, while a search per rid found all 205 in each role: it misses calls, which would read as calls the engines never saw |
+| A gateway or a sidecar that injects `traceparent`, to join both roles in one trace | One trace per call | A gateway with its own CRDs, or an extra proxy in the request path; the `rid` attribute already joins the two traces |
+
+**Where each decision lives.** Whether the engines trace: `snapshot.py` (`trace_endpoints` of the serving engines). Which calls count as successful: `postprocess.is_success`, also used by `trace_query.py`. Whether the join holds: `verdict.py`, the only place a verdict is decided. The Job only asks Tempo and records what it saw.
+
+**Limits.** The pod name in a span is the engine's hostname, which is its pod name for these Deployments (no `hostNetwork`, no `spec.hostname`). A span refused by Tempo's limits reads as a missing span; `max_traces_per_user` is raised to 200,000 for that reason. The NetworkPolicy is enforced only where the cluster's network plugin enforces NetworkPolicy.

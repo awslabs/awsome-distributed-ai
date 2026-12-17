@@ -65,6 +65,7 @@ Not covered:
 | [`2.stage-model.sh`](2.stage-model.sh), [`model/`](model) | Copies the checkpoint from S3 to each node's instance-store NVMe once, with a DaemonSet |
 | [`3.deploy.sh`](3.deploy.sh) | Renders and applies the layout in the environment: `render` or `apply` |
 | [`4.measure.sh`](4.measure.sh), [`measure/`](measure) | Sends load through the router from an NVIDIA AIPerf Job in the cluster, checks the layout before and after and, for PD, the EFA transport, and reports a verdict: `smoke` or `full` |
+| [`tempo.yaml`](tempo.yaml) | Grafana Tempo, deployed only with `TRACE=on` to collect the engines' spans (see [Tracing](#tracing)) |
 | [`5.cleanup.sh`](5.cleanup.sh) | Removes everything steps 2 to 4 created; the staged weights stay on the nodes |
 | [`engine.yaml`](engine.yaml) | One engine role (`agg`, `prefill` or `decode`): a Service whose labels the router matches, and a Deployment of identical engines. Its entrypoint script builds the `sglang serve` command line |
 | [`router-agg.yaml`](router-agg.yaml), [`router-pd.yaml`](router-pd.yaml) | sgl-router with namespace-scoped, read-only discovery RBAC, selecting the agg or the prefill and decode engines |
@@ -93,9 +94,9 @@ The steps need these Kubernetes permissions, where apply means get, create and p
 |---|---|
 | 0 | get on ServiceAccounts (the namespace's `default`, to see that the namespace exists); list on nodes; with `NVME_HOST_PATH` set, create, get and delete on pods, get on `pods/log` and list on events; the check on creating Deployments asks the API server and needs no permission of its own |
 | 2 | get and create on ServiceAccounts; apply on DaemonSets, and list and watch on them for `rollout status`. The Pod Identity association before it is an AWS call (`eks:CreatePodIdentityAssociation`) |
-| 3 | apply on Deployments, Services, ServiceAccounts, Roles and RoleBindings; delete by label on Deployments and Services; list on pods; list and watch on Deployments for `rollout status`. list on nodes is optional: without it the capacity check before apply is skipped |
+| 3 | apply on Deployments, Services, ServiceAccounts, Roles and RoleBindings, and with `TRACE=on` on ConfigMaps and NetworkPolicies; delete by label on Deployments and Services, and on ConfigMaps and NetworkPolicies to remove Tempo; list on pods; list and watch on Deployments for `rollout status`. list on nodes is optional: without it the capacity check before apply is skipped |
 | 4 | get, list and watch on Deployments; get and list on pods; create, get and delete on ConfigMaps; apply, get, list and delete on Jobs; apply, delete, list and watch on DaemonSets; get on `pods/log`; create on `pods/exec`, which copies the results out and, for PD, reads the engines' launch plans and the EFA counters. get on nodes is optional: without it the snapshots carry no region |
-| 5 | delete by label on Deployments, Services, ServiceAccounts, Roles, RoleBindings, Jobs and DaemonSets; delete on ConfigMaps; list and watch on pods |
+| 5 | delete by label on Deployments, Services, ServiceAccounts, Roles, RoleBindings, ConfigMaps, NetworkPolicies, Jobs and DaemonSets; delete on ConfigMaps; list and watch on pods |
 
 ## Steps
 
@@ -190,7 +191,7 @@ The last line printed is the verdict, and the exit status is 0 for PASS and 1 fo
 
 Calls that the router ended after its idle timeout, as a queue does at an offered rate the layout cannot sustain, and 503s while its circuit breaker is open are counted and reported in `full`, not failures of the run; in `smoke`, which asks whether the layout serves, any failed call fails the run. Any other failed call makes its rate invalid and the run FAIL. [`measure/README.md`](measure/README.md) lists every rule. `full` is a measurement on one cluster, not a benchmark result.
 
-**5. Clean up.** Removes the engines, the router, the harness and the stagers in `NAMESPACE`:
+**5. Clean up.** Removes the engines, the router, Tempo, the harness and the stagers in `NAMESPACE`:
 
 ```bash
 ./5.cleanup.sh
@@ -218,6 +219,7 @@ What stays: the staged weights on each node's NVMe under `NVME_HOST_PATH/models`
 | `CHUNKED_PREFILL_SIZE` | SGLang decides; with `deepep_v2`, `8192` at `TP_SIZE=8` and `4096` at `TP_SIZE=4` | Prefill chunk of agg and prefill engines |
 | `MOE_A2A_BACKEND` | `none` | MoE token exchange inside each engine: `none` or `deepep_v2` (DeepEP v2 in direct mode, on GIN type `2`) |
 | `KV_CACHE_DTYPE` | (required) | KV cache data type, `fp8_e4m3` for Ergo |
+| `TRACE` | `off` | `3.deploy.sh` only: `on` also deploys Grafana Tempo (`tempo.yaml`) in the namespace, and every engine exports an OpenTelemetry span per call to it, named `sglang-<role>` and tagged with the call's `rid` and the engine's pod name. `off` deploys no Tempo and removes one left by an earlier `on`. See [Tracing](#tracing) |
 | `CPU_PER_ENGINE`, `MEMORY_PER_ENGINE` | `32`, `256Gi` | Pod requests per engine |
 | `TOLERATIONS` | the `nvidia.com/gpu` taint | Tolerations for every pod |
 | `NODE_NAMES` | any node of `INSTANCE_TYPE` | `kubernetes.io/hostname` values of the nodes the pods may land on |
@@ -228,7 +230,27 @@ What stays: the staged weights on each node's NVMe under `NVME_HOST_PATH/models`
 | `MEASURE_TTFT_GOODPUT_MS`, `MEASURE_ITL_MEAN_GOODPUT_MS` | `2000`, `100` | `4.measure.sh` only: AIPerf's own `--goodput` ceilings |
 | `MEASURE_TIMEOUT_S` | `7200` | `4.measure.sh` only: seconds to wait for the measurement Job. A value below what the rates can take is refused before the Job is created |
 | `MEASURE_ROUTER_WAIT_S` | `600` | `4.measure.sh` only: seconds the Job waits, before the first rate, for the router to register every serving engine and answer a completion |
+| `MEASURE_TRACE_WAIT_S` | `180` | `4.measure.sh` only: with traced engines, how long the Job keeps asking Tempo, over all rates together, for calls it does not yet show in every serving role |
 | `RUN_NAME`, `RESULTS_DIR` | `ergo-<layout>-<time>`, `./results` | `4.measure.sh` only: the Job's name and where its results go |
+
+## Tracing
+
+Tracing shows, call by call, which prefill and which decode engine served a request. It is off by default, because recording a span for every call lengthens the engines' inter-token latency under load. Use it for a short check, not for a measurement:
+
+```bash
+TRACE=on ./3.deploy.sh apply
+kubectl -n "$NAMESPACE" rollout status deployment -l 'app in (ergo-b200, ergo-b200-router)' --timeout=70m
+./4.measure.sh smoke
+TRACE=off ./3.deploy.sh apply
+```
+
+With `TRACE=on`, `3.deploy.sh` also applies `tempo.yaml`: a single Grafana Tempo pod, pinned by digest, running as Tempo's own non-root user with a read-only root file system, its spans in an emptyDir, and a NetworkPolicy that lets only the engines send spans (port 4317) and only the measurement Job read them (port 3200), where the cluster's network plugin enforces NetworkPolicy. The engines' `TRACE_ENDPOINT` points at it, and each engine starts SGLang with `--enable-trace --otlp-traces-endpoint ergo-b200-tempo:4317 --otlp-service-name sglang-<role>` and `OTEL_RESOURCE_ATTRIBUTES=k8s.pod.name=<pod>`.
+
+`4.measure.sh` needs no setting of its own: it reads from the engines whether they trace. When they do, the Job asks Tempo, after the rates, for the spans of every successful call by the `rid` AIPerf gave it, and the run FAILs unless every successful call has a span from each serving role (`agg`, or `prefill` and `decode`), each from a pod that was serving that role when the run started. `result.json` gives `trace_status` (`JOINED`, `NOT_JOINED`, `MISSING`, `NOT_CHECKED`, or `n/a` when the engines do not trace), and `trace` the number of calls checked, the spans per pod and examples of any problem. A `full` run on traced engines prints a warning. `./5.cleanup.sh` removes Tempo with the rest.
+
+The join is by attribute, not by trace: AIPerf sends no `traceparent`, so a PD call leaves one trace per role, and the two are matched by the `rid` attribute that sgl-router forwards unchanged to both legs.
+
+With `TRACE=on`, `./4.measure.sh smoke` on pd 1+1 at `TP_SIZE=8` passed with `trace_status` `JOINED`: each of the 20 successful calls had one span from the prefill pod and one from the decode pod. With Tempo scaled to zero, the same run failed with `trace_join_missing` and `trace_query_failed`, and after `TRACE=off ./3.deploy.sh apply` it passed with `trace_status` `n/a` and no Tempo objects left.
 
 ## Memory
 
