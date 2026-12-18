@@ -47,6 +47,7 @@ ECR, printing the image URI on the last line:
 Set that URI as `<YOUR_ECR_IMAGE>` in the sample's manifest. Single-node samples run the upstream image directly and don't need this build.
 Samples that need a different SGLang build pass `BASE_IMAGE`, `EFA_VERSION` and `ALGORITHM_NAME` (the ECR repository) through the
 environment; the defaults build the image above. The DeepSeek-V4.1 sample's README gives its values.
+The image sets `NCCL_NET_PLUGIN=ofi`, so NCCL loads the aws-ofi-nccl plugin whichever package the EFA installer chose; `build-image.sh` runs the built image once and exits without pushing if the variable is not `ofi` or `libnccl-net-ofi.so` does not load.
 
 ### Pre-stage model weights
 
