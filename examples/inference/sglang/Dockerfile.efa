@@ -26,14 +26,16 @@ RUN cd /tmp \
 ENV PATH="/opt/amazon/efa/bin:/opt/amazon/openmpi/bin:$PATH"
 ENV LD_LIBRARY_PATH="/opt/amazon/ofi-nccl/lib:/opt/amazon/efa/lib:/opt/amazon/openmpi/lib:$LD_LIBRARY_PATH"
 
-# NCCL loads libnccl-net.so unless NCCL_NET_PLUGIN names another plugin. On a
-# base built from NGC packages, the EFA installer installs aws-ofi-nccl's NGC
-# package, which ships only libnccl-net-ofi.so; without this setting NCCL uses
-# its built-in sockets between nodes, and says so only at NCCL_DEBUG=INFO
+# NCCL loads libnccl-net.so unless NCCL_NET_PLUGIN names another plugin. From
+# EFA installer 1.48.0, on a base built from NGC packages (it has
+# /opt/nvidia/nvidia_entrypoint.sh), the installer installs aws-ofi-nccl's NGC
+# package, which ships only libnccl-net-ofi.so; without this setting NCCL then
+# uses its built-in sockets between nodes, and says so only at NCCL_DEBUG=INFO
 # ("NET/Plugin: Could not find: libnccl-net.so", "Using network Socket").
 # aws-ofi-nccl always installs libnccl-net-ofi.so (src/Makefile.am), so the
-# name resolves with either package. dsr1-deepep-efa/README.md measures what the
-# fallback costs. build-image.sh refuses an image that does not load it.
+# name resolves with either package and every EFA_VERSION. dsr1-deepep-efa/README.md
+# reports what the fallback costs. build-image.sh refuses an image that does
+# not load it.
 ENV NCCL_NET_PLUGIN=ofi
 ENV FI_PROVIDER=efa
 ENV FI_EFA_USE_DEVICE_RDMA=1
