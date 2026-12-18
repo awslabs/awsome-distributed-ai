@@ -31,7 +31,7 @@ resource "aws_eks_addon" "hyperpod_observability_basic" {
         level          = var.scaling_metric_level
         scrapeInterval = 30
       }
-      customMetrics = {
+      clusterMetrics = {
         level          = var.cluster_metric_level
         scrapeInterval = 30
       }
@@ -47,9 +47,9 @@ resource "aws_eks_addon" "hyperpod_observability_basic" {
         level          = var.network_metric_level
         scrapeInterval = 30
       }
-    }
-    logging = {
-      enabled = var.logging_enabled
+      logging = {
+        enabled = var.logging_enabled
+      }
     }
   })
 
@@ -104,7 +104,7 @@ resource "terraform_data" "addon_update_with_grafana" {
           level          = var.scaling_metric_level
           scrapeInterval = 30
         }
-        customMetrics = {
+        clusterMetrics = {
           level          = var.cluster_metric_level
           scrapeInterval = 30
         }
@@ -120,9 +120,9 @@ resource "terraform_data" "addon_update_with_grafana" {
           level          = var.network_metric_level
           scrapeInterval = 30
         }
-      }
-      logging = {
-        enabled = var.logging_enabled
+        logging = {
+          enabled = var.logging_enabled
+        }
       }
     })
   }
