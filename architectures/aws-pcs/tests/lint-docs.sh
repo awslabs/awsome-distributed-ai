@@ -60,11 +60,11 @@ for prm in $params; do
 done
 
 # 4. The NodeLifecycleActions block (needrestart guard + FSx mounts) must be
-#    byte-identical across the four CNG templates. It is hand-duplicated (no
+#    byte-identical across the five CNG templates. It is hand-duplicated (no
 #    shared include), so an edit that lands in only some of the copies is
 #    exactly the drift this catches.
 lifecycle_extract() {  # print the block: NodeLifecycleActions through the end of the resource
-  # Leading whitespace is stripped because the four templates legitimately nest
+  # Leading whitespace is stripped because the five templates legitimately nest
   # the block at different depths. The block ends where the next 2-space-indented
   # resource ID starts (NodeLifecycleActions is the last property of the CNG).
   # Side effect: the check cannot see RELATIVE indentation drift inside the block.
@@ -76,10 +76,10 @@ ref=$(lifecycle_extract assets/add-cng.yaml)
 if [ -z "$ref" ]; then
   report "NodeLifecycleActions block not found in assets/add-cng.yaml"
 else
-  for t in add-cng-p5 add-cng-p6-b200 add-cng-p6-b300; do
+  for t in add-cng-p5 add-cng-p6-b200 add-cng-p6-b300 add-cng-p6-b300-efa-only; do
     other=$(lifecycle_extract "assets/$t.yaml")
     if [ "$other" != "$ref" ]; then
-      report "NodeLifecycleActions block in assets/$t.yaml differs from assets/add-cng.yaml (keep the four copies byte-identical):"
+      report "NodeLifecycleActions block in assets/$t.yaml differs from assets/add-cng.yaml (keep the five copies byte-identical):"
       diff <(printf '%s\n' "$ref") <(printf '%s\n' "$other") | sed 's/^/    /'
     fi
   done
@@ -169,9 +169,21 @@ expected = {
     'p5en.48xlarge': ('PseriesCNGStack', 16),
     'p6-b200.48xlarge': ('P6B200CNGStack', 8),
     'p6-b300.48xlarge': ('P6B300CNGStack', 17),
+    'p6-b300.48xlarge-efa-only': ('P6B300EfaOnlyCNGStack', 17),
     'g7.48xlarge': ('G7CNGStack', 2),
 }
 assert set(parameters['PseriesInstanceType']['AllowedValues']) == set(expected)
+# GPU stacks are copies of one block: apart from TemplateURL, InstanceType
+# (a literal for a "-efa-only" choice) and G7's EfaInterfaceCount, they must
+# pass the same parameters with the same values, so an edit to one copy
+# cannot silently miss the others.
+gpu_stacks = sorted({v[0] for v in expected.values()})
+def gpu_params(name):
+    p = dict(parent['Resources'][name]['Properties']['Parameters'])
+    p.pop('InstanceType'); p.pop('EfaInterfaceCount', None)
+    return p
+for name in gpu_stacks[1:]:
+    assert gpu_params(name) == gpu_params(gpu_stacks[0]), f'{name} parameters differ from {gpu_stacks[0]}'
 # Validate every nested call, including login, CPU, prerequisites and cluster.
 for name, resource in parent['Resources'].items():
     if resource['Type'] != 'AWS::CloudFormation::Stack':
@@ -259,6 +271,12 @@ for instance, enabled, reservation, mode, placement in itertools.product(
     assert evaluate(cc['CreatePlacementGroup'], cp, cc) == (not block and not placement)
     nics = [nic for nic in lt['NetworkInterfaces'] if nic != 'AWS::NoValue']
     assert len(nics) == expected[instance][1], instance
+    if instance.startswith('p6-b300'):
+        # The -efa-only choice launches the same instance type with efa-only on cards 1-16.
+        assert lt['InstanceType'] == 'p6-b300.48xlarge'
+        kind = 'efa-only' if instance.endswith('-efa-only') else 'efa'
+        assert [(nic['NetworkCardIndex'], nic['DeviceIndex'], nic.get('InterfaceType')) for nic in nics] == \
+            [(0, 0, None)] + [(c, 0, kind) for c in range(1, 17)]
     if instance == 'g7.48xlarge':
         assert [(nic['NetworkCardIndex'], nic['DeviceIndex'], nic['InterfaceType']) for nic in nics] == [(0, 0, 'efa'), (1, 1, 'efa-only')]
         assert nics[1]['SubnetId'] == 'AWS::NoValue'

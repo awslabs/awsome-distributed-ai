@@ -25,7 +25,7 @@ single-NIC GPU + Pyxis on a G-series queue.
 
 Multi-NIC GPU node groups, selected automatically by `PseriesInstanceType`
 (`p5.48xlarge`/`p5e`/`p5en` → `add-cng-p5.yaml`; `p6-b200.48xlarge` → `add-cng-p6-b200`;
-`p6-b300.48xlarge` → `add-cng-p6-b300`). The EFA interface count is derived from the
+`p6-b300.48xlarge` → `add-cng-p6-b300`; `p6-b300.48xlarge-efa-only` → `add-cng-p6-b300-efa-only`). The EFA interface count is derived from the
 type — no parameter to set. A one-line interactive `srun` is enough for a GPU sanity
 check (no batch script needed); set `--partition` to your GPU queue:
 
@@ -72,7 +72,7 @@ export `APPS_PATH` to that directory before `sbatch`). Only two PCS-specific del
 **Expected** (in `nccl-all_reduce_perf_<jobid>.out`):
 
 - EFA is the provider: `NET/OFI Selected provider is efa, fabric is efa-direct (found N nics)`
-  (N = EFA interface count: 32 for p5/p5e, 16 for p5en, 8 for p6-b200, 16 for p6-b300).
+  (N = EFA interface count: 32 for p5/p5e, 16 for p5en, 8 for p6-b200, 16 for p6-b300 with either interface type).
 - Correctness: `# Out of bounds values : 0 OK`, every size `#wrong: 0`.
 - `busbw` rises with message size — on 2× p6-b300, ~654 GB/s at 16 GiB but **~751 GB/s at
   64 GiB** (the 16 EFA NICs aren't saturated at 16 GiB); ~480 GB/s on 2× p5.

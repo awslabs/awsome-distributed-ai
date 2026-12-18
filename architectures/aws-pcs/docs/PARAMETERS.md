@@ -61,7 +61,7 @@ See [GPU compute](../README.md#gpu-compute-p5p6) for instance/EFA/capacity guida
 | Parameter | Default | Purpose |
 |---|---|---|
 | `DeployPseriesCNG` | `false` | Deploy a GPU (P5/P6/G7) queue |
-| `PseriesInstanceType` | `p5.48xlarge` | GPU instance type; selects the matching multi-NIC template **and** EFA interface count automatically. Includes `g7.48xlarge` via `add-cng.yaml` with two EFA interfaces |
+| `PseriesInstanceType` | `p5.48xlarge` | GPU instance type; selects the matching multi-NIC template **and** EFA interface count automatically. `p6-b300.48xlarge-efa-only` launches `p6-b300.48xlarge` from `add-cng-p6-b300-efa-only.yaml` (`efa-only` interfaces, one private IP per node). Includes `g7.48xlarge` via `add-cng.yaml` with two EFA interfaces |
 | `PseriesMinCount` | `0` | GPU queue minimum nodes |
 | `PseriesMaxCount` | `4` | GPU queue maximum nodes |
 | `CapacityReservationId` | *(empty)* | Capacity reservation ID for the GPU queue — a Capacity **Block** or a **targeted ODCR**, per `CapacityReservationType`. Leave empty for On-Demand; an "open" ODCR is consumed automatically and must not be listed here. For a targeted ODCR keep `PseriesMaxCount` ≤ the reservation's instance count — a direct ODCR target does not backfill with On-Demand, so launches beyond the reservation fail |

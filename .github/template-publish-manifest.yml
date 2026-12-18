@@ -33,6 +33,8 @@ entries:
     key: aws-pcs/add-cng-p6-b200.yaml
   - source: architectures/aws-pcs/assets/add-cng-p6-b300.yaml
     key: aws-pcs/add-cng-p6-b300.yaml
+  - source: architectures/aws-pcs/assets/add-cng-p6-b300-efa-only.yaml
+    key: aws-pcs/add-cng-p6-b300-efa-only.yaml
   - source: architectures/aws-pcs/assets/cluster.yaml
     key: aws-pcs/cluster.yaml
   - source: architectures/aws-pcs/assets/cluster-admin-iam.yaml
