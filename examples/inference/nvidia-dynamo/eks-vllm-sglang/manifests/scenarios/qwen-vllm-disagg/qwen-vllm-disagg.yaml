@@ -1,0 +1,102 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+# Qwen3-0.6B with vLLM, disaggregated: one prefill worker and one decode worker, 1 GPU each.
+# The KV cache moves from prefill to decode with NIXL (UCX backend). No NVLink domain between instances is needed,
+# so the two workers can run on one multi-GPU instance or on any two instances. See the README for which
+# transport UCX uses in each layout.
+# Follows examples/backends/vllm/deploy/disagg.yaml in ai-dynamo/dynamo v1.7.1.
+# sharedMemorySize is raised because NIXL fails to initialise with the default 64 MB /dev/shm.
+# Rendered by scripts/03-deploy-scenario.sh (envsubst).
+apiVersion: nvidia.com/v1beta1
+kind: DynamoGraphDeployment
+metadata:
+  name: qwen-vllm-disagg
+  namespace: ${NAMESPACE}
+spec:
+  backendFramework: vllm
+  components:
+  - name: Frontend
+    type: frontend
+    replicas: 1
+    podTemplate:
+      spec:
+        nodeSelector:
+          ${NODE_SELECTOR_KEY}: ${NODE_SELECTOR_VALUE}
+        containers:
+        - name: main
+          image: ${VLLM_IMAGE}
+          env:
+          - { name: HF_HUB_OFFLINE, value: "1" }
+          volumeMounts:
+          - { name: fsx, mountPath: /fsx, readOnly: true }
+        volumes:
+        - name: fsx
+          persistentVolumeClaim: { claimName: ${PVC} }
+  - name: prefill
+    type: prefill
+    replicas: 1
+    sharedMemorySize: 16Gi
+    podTemplate:
+      spec:
+        nodeSelector:
+          ${NODE_SELECTOR_KEY}: ${NODE_SELECTOR_VALUE}
+        containers:
+        - name: main
+          image: ${VLLM_IMAGE}
+          workingDir: /workspace/examples/backends/vllm
+          command: ["python3", "-m", "dynamo.vllm"]
+          args:
+          - --model
+          - /fsx/models/qwen3-0.6b
+          - --served-model-name
+          - Qwen/Qwen3-0.6B
+          - --disaggregation-mode
+          - prefill
+          - --kv-transfer-config
+          - '{"kv_connector":"NixlConnector","kv_role":"kv_producer"}'
+          env:
+          - { name: HF_HUB_OFFLINE, value: "1" }
+          # y prints the transport UCX selects for each connection (cuda_ipc, tcp, ...).
+          - { name: UCX_PROTO_INFO, value: "${UCX_PROTO_INFO}" }
+          resources:
+            limits:
+              nvidia.com/gpu: "1"
+          volumeMounts:
+          - { name: fsx, mountPath: /fsx, readOnly: true }
+        volumes:
+        - name: fsx
+          persistentVolumeClaim: { claimName: ${PVC} }
+  - name: decode
+    type: decode
+    replicas: 1
+    sharedMemorySize: 16Gi
+    podTemplate:
+      spec:
+        nodeSelector:
+          ${NODE_SELECTOR_KEY}: ${NODE_SELECTOR_VALUE}
+        containers:
+        - name: main
+          image: ${VLLM_IMAGE}
+          workingDir: /workspace/examples/backends/vllm
+          command: ["python3", "-m", "dynamo.vllm"]
+          args:
+          - --model
+          - /fsx/models/qwen3-0.6b
+          - --served-model-name
+          - Qwen/Qwen3-0.6B
+          - --disaggregation-mode
+          - decode
+          - --kv-transfer-config
+          - '{"kv_connector":"NixlConnector","kv_role":"kv_consumer"}'
+          env:
+          - { name: HF_HUB_OFFLINE, value: "1" }
+          # y prints the transport UCX selects for each connection (cuda_ipc, tcp, ...).
+          - { name: UCX_PROTO_INFO, value: "${UCX_PROTO_INFO}" }
+          resources:
+            limits:
+              nvidia.com/gpu: "1"
+          volumeMounts:
+          - { name: fsx, mountPath: /fsx, readOnly: true }
+        volumes:
+        - name: fsx
+          persistentVolumeClaim: { claimName: ${PVC} }

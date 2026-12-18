@@ -1,0 +1,76 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+# Qwen3-0.6B with SGLang, aggregated: one worker does prefill and decode on 1 GPU. Runs on any NVIDIA GPU node.
+# Follows examples/backends/sglang/deploy/agg.yaml in ai-dynamo/dynamo v1.7.1; the weights are read from the shared volume.
+# Rendered by scripts/03-deploy-scenario.sh (envsubst).
+apiVersion: nvidia.com/v1beta1
+kind: DynamoGraphDeployment
+metadata:
+  name: qwen-sglang-agg
+  namespace: ${NAMESPACE}
+spec:
+  backendFramework: sglang
+  components:
+  - name: Frontend
+    type: frontend
+    replicas: 1
+    podTemplate:
+      spec:
+        nodeSelector:
+          ${NODE_SELECTOR_KEY}: ${NODE_SELECTOR_VALUE}
+        containers:
+        - name: main
+          image: ${SGLANG_IMAGE}
+          env:
+          - { name: HF_HUB_OFFLINE, value: "1" }
+          volumeMounts:
+          - { name: fsx, mountPath: /fsx, readOnly: true }
+        volumes:
+        - name: fsx
+          persistentVolumeClaim: { claimName: ${PVC} }
+  - name: decode
+    type: worker
+    replicas: 1
+    podTemplate:
+      spec:
+        nodeSelector:
+          ${NODE_SELECTOR_KEY}: ${NODE_SELECTOR_VALUE}
+        containers:
+        - name: main
+          image: ${SGLANG_IMAGE}
+          workingDir: /workspace/examples/backends/sglang
+          command: ["python3", "-m", "dynamo.sglang"]
+          # Tolerant liveness probe, and the health check's canary requests off (DYN_HEALTH_CHECK_ENABLED below): the first
+          # generation compiles kernels, the canary then makes /live return 503 and the kubelet restarts the worker.
+          # NVIDIA's Vera Rubin SGLang recipe (recipes/inkling-2-mini/sglang/agg-vr in ai-dynamo/dynamo v1.7.1) does the same.
+          livenessProbe:
+            httpGet: { path: /live, port: 9090 }
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 60
+          args:
+          - --model-path
+          - /fsx/models/qwen3-0.6b
+          - --served-model-name
+          - Qwen/Qwen3-0.6B
+          - --page-size
+          - "16"
+          - --tp
+          - "1"
+          - --trust-remote-code
+          - --attention-backend
+          - ${SGLANG_ATTENTION_BACKEND}
+          env:
+          - { name: HF_HUB_OFFLINE, value: "1" }
+          # For GPUs of sm_100 and newer Triton uses this ptxas; its default one in the image does not know Rubin (sm_107).
+          # Triton falls back to its default if the file is not there, and ignores the setting on older GPUs.
+          - { name: TRITON_PTXAS_BLACKWELL_PATH, value: /opt/sglang/lib/python3.12/site-packages/nvidia/cu13/bin/ptxas }
+          - { name: DYN_HEALTH_CHECK_ENABLED, value: "false" }
+          resources:
+            limits:
+              nvidia.com/gpu: "1"
+          volumeMounts:
+          - { name: fsx, mountPath: /fsx, readOnly: true }
+        volumes:
+        - name: fsx
+          persistentVolumeClaim: { claimName: ${PVC} }
