@@ -1,8 +1,6 @@
 # Parameters
 
-Every parameter of the five templates in [`../assets`](../assets). The root template
-(`eks-gpu-cluster-deploy-all.yaml`) exposes the ones an operator chooses and passes the rest between
-the child stacks.
+Every parameter of the six templates in [`../cfn`](../cfn). The root template (`eks-gpu-cluster-deploy-all.yaml`) exposes the ones an operator chooses and passes the rest between the child stacks. [`eks-add-ultraserver-nodegroup.yaml`](#eks-add-ultraserver-nodegroupyaml) is deployed on its own and the root does not create it.
 
 ## Root — `eks-gpu-cluster-deploy-all.yaml`
 
@@ -127,3 +125,27 @@ both asserted at submit time.
 | `RecipeArn` | String | empty | An existing EC2 Image Builder recipe to build instead of the one this template composes. Its parent image needs the Systems Manager agent, which Image Builder uses to reach the build instance |
 | `BuildInstanceProfileName` | String | empty | Name of the build instance's instance profile. Empty creates a role carrying the two managed policies Image Builder needs with a profile around it. A build fetching from a private bucket or registry supplies its own, because the permissions are specific to that payload and, where a resource policy names the role, a role this template creates cannot be granted before it exists |
 | `ComponentVersion`, `RecipeVersion` | String | `1.0.0` | Image Builder resources are immutable per version. The recipe carries the inputs above as component parameter values, so changing the payload changes the recipe and needs `RecipeVersion` raised; the root passes one value to both |
+
+## `eks-add-ultraserver-nodegroup.yaml`
+
+Deployed on its own against an existing cluster, as in [README section 11](../README.md#11-nvlink-ultraserver-node-groups). The root template does not create it.
+
+| Parameter | Type | Default | What it decides |
+|---|---|---|---|
+| `ClusterName` | String | required | Cluster the nodes join. Its authentication mode has to be `API` or `API_AND_CONFIG_MAP`, because the template grants the node role access with an access entry |
+| `KubernetesVersion` | String | required | The cluster's version, `1.` and two digits. It selects the EKS optimized AMI when `NodeAmiId` is empty. There is no default, so that the caller passes the cluster's version |
+| `ClusterEndpoint` | String | required | API server endpoint, written into the node's NodeConfig (`aws eks describe-cluster --name <cluster> --query cluster.endpoint`) |
+| `ClusterCertificateAuthority` | String | required | Base64 cluster CA, written into the NodeConfig (`aws eks describe-cluster --name <cluster> --query cluster.certificateAuthority.data`) |
+| `ClusterServiceCidr` | String | required | Service IPv4 CIDR, written into the NodeConfig (`aws eks describe-cluster --name <cluster> --query cluster.kubernetesNetworkConfig.serviceIpv4Cidr`). The template is for clusters with an IPv4 service CIDR |
+| `VpcId` | Id | required | VPC of the cluster. The stack creates the subnet of the UltraServer nodes in it |
+| `PrivateRouteTableId` | String | required | Route table the stack associates that subnet with. An instance with more than one network interface gets no public IPv4 address, so the table has to give the nodes a path to the cluster's endpoint, Amazon ECR and the other endpoints they call, for example a default route through a NAT gateway. The `PrivateRouteTableId` output of `eks-cluster-prerequisites.yaml` is such a table |
+| `NodeSecurityGroupId` | Id | required | Group that allows all traffic between its own members, which EFA requires. The `NodeSecurityGroupId` output of `eks-cluster-prerequisites.yaml` is such a group |
+| `ClusterSecurityGroupId` | Id | required | The cluster security group (`cluster.resourcesVpcConfig.clusterSecurityGroupId`), which EKS puts on the control plane's network interfaces and, by default, on the nodes of managed node groups. The template attaches it to every network interface of a node, next to `NodeSecurityGroupId` |
+| `NodeGroupName` | String | `ultraserver` | Appended to the stack name to name the subnet, the launch template, the Auto Scaling group and the instances' `Name` tag |
+| `UltraServerInstanceType` | String | `p7n-verarubin.88xlarge` | `p7n-verarubin.88xlarge` or `p6e-gb200.36xlarge`. It selects the node AMI, the access entry type and the network interface layout |
+| `UltraServerNodeCount` | Number | `0` | Minimum, desired and maximum size of the Auto Scaling group, a whole number. `0` creates no Auto Scaling group: the stack then holds the subnet, the node role with its instance profile, the access entry and the launch template |
+| `UltraServerSubnetAZ` | String | required | Name of the Availability Zone or Local Zone of the capacity, the `AvailabilityZone` of the Capacity Block. The stack creates the node subnet there, so the cluster's own subnets can be in other zones |
+| `UltraServerSubnetCidr` | String | `10.0.48.0/20` | CIDR block of that subnet, a free block of the VPC. The default is the fourth /20 block of the default `VpcCidr` of `eks-cluster-prerequisites.yaml`, which uses the first three |
+| `CapacityReservationId` | String | empty | Capacity Block for ML or targeted On-Demand Capacity Reservation (`cr-...`) the instances launch into. Empty adds no reservation target to the launch template |
+| `CapacityReservationType` | String | `capacity-block` | With a reservation, `capacity-block` also sets the launch template's market type to `capacity-block`; `targeted-odcr` sets the reservation target only |
+| `NodeAmiId` | String | empty | Node AMI. Empty takes the EKS optimized AMI from the public SSM parameter for `KubernetesVersion` and the instance type. Keep the operating system of that default, because the access entry type is chosen by the instance type and is not read from the AMI |

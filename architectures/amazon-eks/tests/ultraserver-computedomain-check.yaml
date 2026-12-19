@@ -1,0 +1,86 @@
+# Two pods on two nodes of one NVLink domain, each with the IMEX channel of one ComputeDomain.
+# tests/ultraserver-test.md creates these objects in step 6 and deletes them in step 7.
+apiVersion: resource.nvidia.com/v1beta1
+kind: ComputeDomain
+metadata:
+  name: ultraserver-cd
+spec:
+  numNodes: 0
+  channel:
+    allocationMode: Single
+    resourceClaimTemplate:
+      name: ultraserver-cd-channel
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ultraserver-cd-check
+spec:
+  completions: 2
+  parallelism: 2
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        app: ultraserver-cd-check
+    spec:
+      restartPolicy: Never
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: node.kubernetes.io/instance-type
+                    operator: In
+                    values:
+                      - p7n-verarubin.88xlarge
+                      - p6e-gb200.36xlarge
+        # The second pod has to land in the NVLink domain of the first, on another node.
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app: ultraserver-cd-check
+              topologyKey: nvidia.com/gpu.clique
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app: ultraserver-cd-check
+              topologyKey: kubernetes.io/hostname
+      resourceClaims:
+        - name: imex-channel
+          resourceClaimTemplateName: ultraserver-cd-channel
+      containers:
+        - name: check
+          image: public.ecr.aws/ubuntu/ubuntu:24.04
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          command: ["bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              echo "node: $NODE_NAME"
+              ls -la /dev/nvidia-caps-imex-channels/
+              test -c /dev/nvidia-caps-imex-channels/channel0 || { echo "FAIL: channel0 is not a character device"; exit 1; }
+              gpus=$(nvidia-smi -L)
+              echo "$gpus"
+              echo "$gpus" | grep -q -E '^GPU [0-9]+:' || { echo "FAIL: nvidia-smi -L listed no GPU"; exit 1; }
+              query=$(nvidia-smi -q)
+              echo "$query" | grep -A 8 -E '^[[:space:]]+Fabric[[:space:]]*$' || echo "nvidia-smi -q printed no Fabric section"
+              touch /tmp/device-checks-passed
+              echo "device checks passed"
+              sleep 600
+          # The pod is ready only after the device checks above have passed.
+          readinessProbe:
+            exec:
+              command: ["test", "-f", "/tmp/device-checks-passed"]
+            periodSeconds: 2
+          resources:
+            limits:
+              nvidia.com/gpu: "1"
+            claims:
+              - name: imex-channel

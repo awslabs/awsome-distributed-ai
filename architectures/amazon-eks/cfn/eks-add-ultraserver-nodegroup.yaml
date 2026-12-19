@@ -1,0 +1,423 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Self-managed node group of NVLink UltraServer instances (P7n-VeraRubin, P6e-GB200)
+  for an existing Amazon EKS cluster. Creates a subnet for the nodes in the zone of the capacity,
+  the node role with its instance profile and access entry, a launch template with the network
+  interfaces that README section 11 lists for the instance type, and an Auto Scaling group. See
+  architectures/amazon-eks/README.md section 11.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label:
+          default: Existing cluster
+        Parameters:
+          - ClusterName
+          - KubernetesVersion
+          - ClusterEndpoint
+          - ClusterCertificateAuthority
+          - ClusterServiceCidr
+          - VpcId
+          - PrivateRouteTableId
+          - NodeSecurityGroupId
+          - ClusterSecurityGroupId
+      - Label:
+          default: UltraServer capacity
+        Parameters:
+          - NodeGroupName
+          - UltraServerInstanceType
+          - UltraServerNodeCount
+          - UltraServerSubnetAZ
+          - UltraServerSubnetCidr
+          - CapacityReservationId
+          - CapacityReservationType
+          - NodeAmiId
+
+Parameters:
+  ClusterName:
+    Type: String
+    MinLength: 1
+    Description: >-
+      Name of the existing EKS cluster the nodes join. Its authentication mode has to be API or
+      API_AND_CONFIG_MAP, because the node role is granted access with an access entry.
+  KubernetesVersion:
+    Type: String
+    AllowedPattern: ^1\.[0-9]{2}$
+    Description: >-
+      The cluster's Kubernetes version. It selects the EKS optimized AMI when NodeAmiId is empty.
+      There is no default, so that the caller passes the cluster's version.
+  ClusterEndpoint:
+    Type: String
+    MinLength: 1
+    Description: >-
+      API server endpoint (aws eks describe-cluster --name <cluster> --query cluster.endpoint).
+  ClusterCertificateAuthority:
+    Type: String
+    MinLength: 1
+    Description: >-
+      Base64 cluster CA
+      (aws eks describe-cluster --name <cluster> --query cluster.certificateAuthority.data).
+  ClusterServiceCidr:
+    Type: String
+    AllowedPattern: ^(\d{1,3}\.){3}\d{1,3}/\d{1,2}$
+    Description: >-
+      Service IPv4 CIDR
+      (aws eks describe-cluster --name <cluster> --query cluster.kubernetesNetworkConfig.serviceIpv4Cidr).
+      The template is for clusters with an IPv4 service CIDR.
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC of the cluster. The stack creates the subnet for the UltraServer nodes in it.
+  PrivateRouteTableId:
+    Type: String
+    AllowedPattern: ^rtb-[0-9a-f]{8,17}$
+    Description: >-
+      Route table the stack associates the UltraServer subnet with. An instance with more than
+      one network interface gets no public IPv4 address, so the table has to give the nodes a
+      path to the cluster's endpoint, Amazon ECR and the other endpoints they call, for example
+      a default route through a NAT gateway. The prerequisites stack's PrivateRouteTableId output
+      is such a table.
+  NodeSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: Security group that allows all traffic between its own members, which is what EFA requires.
+  ClusterSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: >-
+      The cluster security group (cluster.resourcesVpcConfig.clusterSecurityGroupId), which EKS
+      puts on the control plane's network interfaces and, by default, on the nodes of managed
+      node groups. The template attaches it to every network interface of a node, next to
+      NodeSecurityGroupId.
+  NodeGroupName:
+    Type: String
+    Default: ultraserver
+    AllowedPattern: ^[a-zA-Z0-9][a-zA-Z0-9-_]{0,62}$
+    Description: Name for the launch template, the Auto Scaling group and the instances' Name tag.
+  UltraServerInstanceType:
+    Type: String
+    Default: p7n-verarubin.88xlarge
+    AllowedValues:
+      - p7n-verarubin.88xlarge
+      - p6e-gb200.36xlarge
+    Description: >-
+      Instance type. It selects the node AMI, the access entry type and the network interface
+      layout. The Launched column of README section 11 records the types that passed
+      tests/ultraserver-test.md.
+  UltraServerNodeCount:
+    Type: Number
+    Default: 0
+    MinValue: 0
+    Description: >-
+      Instances in the Auto Scaling group, a whole number (min = desired = max). 0 creates no
+      Auto Scaling group:
+      the stack then holds the subnet, the node role with its instance profile, the access entry
+      and the launch template, which is what to deploy before a Capacity Block starts.
+  UltraServerSubnetAZ:
+    Type: String
+    AllowedPattern: ^[a-z0-9-]+$
+    Description: >-
+      Name of the Availability Zone or Local Zone of the capacity, which is the AvailabilityZone
+      of the Capacity Block. The stack creates the subnet for the nodes there, so the cluster's
+      own subnets can be in other zones.
+  UltraServerSubnetCidr:
+    Type: String
+    Default: 10.0.48.0/20
+    AllowedPattern: ^(\d{1,3}\.){3}\d{1,3}/(1[6-9]|2[0-8])$
+    Description: >-
+      CIDR block of that subnet, a free block of the VPC. The default is the fourth /20 of the
+      prerequisites stack's default VpcCidr, which uses the first three.
+  CapacityReservationId:
+    Type: String
+    Default: ""
+    AllowedPattern: ^(cr-[0-9a-f]{8,17})?$
+    Description: >-
+      Capacity Block for ML, or targeted On-Demand Capacity Reservation, the instances launch
+      into. Empty adds no reservation target to the launch template.
+  CapacityReservationType:
+    Type: String
+    Default: capacity-block
+    AllowedValues: [targeted-odcr, capacity-block]
+    Description: >-
+      How CapacityReservationId is consumed. capacity-block sets the launch template's market type
+      for a Capacity Block.
+  NodeAmiId:
+    Type: String
+    Default: ""
+    AllowedPattern: ^(ami-[0-9a-f]{8,17})?$
+    Description: >-
+      Node AMI; empty takes the EKS optimized AMI for KubernetesVersion and the instance type.
+      Keep the operating system of that default: the access entry type is chosen by the instance
+      type and is not read from the AMI.
+
+Mappings:
+  # AmiVariant is the segment of the EKS optimized AMI parameter name that follows the Kubernetes
+  # version. AccessEntryType follows the name a node registers with. Amazon Linux 2027 uses the
+  # instance ID by default, and an EC2 entry gives the role the user name
+  # system:node:<instance ID>. Amazon Linux 2023 uses the private DNS name, and an EC2_LINUX entry
+  # gives system:node:<private DNS name>.
+  UltraServer:
+    p7n-verarubin.88xlarge:
+      AmiVariant: amazon-linux-2027/arm64/nvidia-64k
+      AccessEntryType: EC2
+    p6e-gb200.36xlarge:
+      AmiVariant: amazon-linux-2023/arm64/nvidia
+      AccessEntryType: EC2_LINUX
+
+Conditions:
+  IsVeraRubin: !Equals [!Ref UltraServerInstanceType, p7n-verarubin.88xlarge]
+  HasCustomAmi: !Not [!Equals [!Ref NodeAmiId, ""]]
+  HasReservation: !Not [!Equals [!Ref CapacityReservationId, ""]]
+  IsCapacityBlock: !And
+    - !Condition HasReservation
+    - !Equals [!Ref CapacityReservationType, capacity-block]
+  CreateGroup: !Not [!Equals [!Ref UltraServerNodeCount, "0"]]
+
+Resources:
+  # The nodes get their own subnet in the zone of the capacity. The cluster's subnets cannot always
+  # be there: the cluster stack puts the control plane's interfaces and the system nodes in them,
+  # and UltraServer capacity can be in a zone that takes neither, such as a Local Zone.
+  UltraServerSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VpcId
+      AvailabilityZone: !Ref UltraServerSubnetAZ
+      CidrBlock: !Ref UltraServerSubnetCidr
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-${NodeGroupName}"
+  UltraServerSubnetRoute:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref UltraServerSubnet
+      RouteTableId: !Ref PrivateRouteTableId
+
+  NodeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/AmazonEKSWorkerNodePolicy"
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/AmazonEKS_CNI_Policy"
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/AmazonEC2ContainerRegistryPullOnly"
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
+
+  NodeInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+        - !Ref NodeRole
+
+  # A self-managed node authenticates as its role, and nothing creates this entry for it.
+  NodeAccessEntry:
+    Type: AWS::EKS::AccessEntry
+    Properties:
+      ClusterName: !Ref ClusterName
+      PrincipalArn: !GetAtt NodeRole.Arn
+      Type: !FindInMap [UltraServer, !Ref UltraServerInstanceType, AccessEntryType]
+
+  NodeLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: !Sub "${AWS::StackName}-${NodeGroupName}"
+      LaunchTemplateData:
+        ImageId: !If
+          - HasCustomAmi
+          - !Ref NodeAmiId
+          - !Sub
+            - "{{resolve:ssm:/aws/service/eks/optimized-ami/${KubernetesVersion}/${AmiVariant}/recommended/image_id}}"
+            - AmiVariant: !FindInMap [UltraServer, !Ref UltraServerInstanceType, AmiVariant]
+        InstanceType: !Ref UltraServerInstanceType
+        IamInstanceProfile:
+          Arn: !GetAtt NodeInstanceProfile.Arn
+        MetadataOptions:
+          HttpTokens: required
+          HttpPutResponseHopLimit: 2
+        InstanceMarketOptions: !If
+          - IsCapacityBlock
+          - MarketType: capacity-block
+          - !Ref 'AWS::NoValue'
+        CapacityReservationSpecification: !If
+          - HasReservation
+          - CapacityReservationTarget:
+              CapacityReservationId: !Ref CapacityReservationId
+          - !Ref 'AWS::NoValue'
+        # The subnet is on every interface so that one aws ec2 run-instances call with this launch
+        # template is a complete launch. The Auto Scaling group ignores it and uses its own subnet,
+        # which is the same one.
+        NetworkInterfaces: !If
+          - IsVeraRubin
+          # p7n-verarubin.88xlarge: 10 network cards, one interface on each at device index 0.
+          # Card 0 carries the node's IP traffic and EFA; cards 1 to 9 carry EFA only.
+          - - NetworkCardIndex: 0
+              DeviceIndex: 0
+              InterfaceType: efa
+              SubnetId: !Ref UltraServerSubnet
+              Groups: [!Ref NodeSecurityGroupId, !Ref ClusterSecurityGroupId]
+              DeleteOnTermination: true
+            - NetworkCardIndex: 1
+              DeviceIndex: 0
+              InterfaceType: efa-only
+              SubnetId: !Ref UltraServerSubnet
+              Groups: [!Ref NodeSecurityGroupId, !Ref ClusterSecurityGroupId]
+              DeleteOnTermination: true
+            - NetworkCardIndex: 2
+              DeviceIndex: 0
+              InterfaceType: efa-only
+              SubnetId: !Ref UltraServerSubnet
+              Groups: [!Ref NodeSecurityGroupId, !Ref ClusterSecurityGroupId]
+              DeleteOnTermination: true
+            - NetworkCardIndex: 3
+              DeviceIndex: 0
+              InterfaceType: efa-only
+              SubnetId: !Ref UltraServerSubnet
+              Groups: [!Ref NodeSecurityGroupId, !Ref ClusterSecurityGroupId]
+              DeleteOnTermination: true
+            - NetworkCardIndex: 4
+              DeviceIndex: 0
+              InterfaceType: efa-only
+              SubnetId: !Ref UltraServerSubnet
+              Groups: [!Ref NodeSecurityGroupId, !Ref ClusterSecurityGroupId]
+              DeleteOnTermination: true
+            - NetworkCardIndex: 5
+              DeviceIndex: 0
+              InterfaceType: efa-only
+              SubnetId: !Ref UltraServerSubnet
+              Groups: [!Ref NodeSecurityGroupId, !Ref ClusterSecurityGroupId]
+              DeleteOnTermination: true
+            - NetworkCardIndex: 6
+              DeviceIndex: 0
+              InterfaceType: efa-only
+              SubnetId: !Ref UltraServerSubnet
+              Groups: [!Ref NodeSecurityGroupId, !Ref ClusterSecurityGroupId]
+              DeleteOnTermination: true
+            - NetworkCardIndex: 7
+              DeviceIndex: 0
+              InterfaceType: efa-only
+              SubnetId: !Ref UltraServerSubnet
+              Groups: [!Ref NodeSecurityGroupId, !Ref ClusterSecurityGroupId]
+              DeleteOnTermination: true
+            - NetworkCardIndex: 8
+              DeviceIndex: 0
+              InterfaceType: efa-only
+              SubnetId: !Ref UltraServerSubnet
+              Groups: [!Ref NodeSecurityGroupId, !Ref ClusterSecurityGroupId]
+              DeleteOnTermination: true
+            - NetworkCardIndex: 9
+              DeviceIndex: 0
+              InterfaceType: efa-only
+              SubnetId: !Ref UltraServerSubnet
+              Groups: [!Ref NodeSecurityGroupId, !Ref ClusterSecurityGroupId]
+              DeleteOnTermination: true
+          # p6e-gb200.36xlarge: card 0 is ENA only, and cards 1, 5, 9 and 13 carry one EFA-only
+          # interface each, which is the layout the EC2 User Guide gives for the type.
+          - - NetworkCardIndex: 0
+              DeviceIndex: 0
+              SubnetId: !Ref UltraServerSubnet
+              Groups: [!Ref NodeSecurityGroupId, !Ref ClusterSecurityGroupId]
+              DeleteOnTermination: true
+            - NetworkCardIndex: 1
+              DeviceIndex: 0
+              InterfaceType: efa-only
+              SubnetId: !Ref UltraServerSubnet
+              Groups: [!Ref NodeSecurityGroupId, !Ref ClusterSecurityGroupId]
+              DeleteOnTermination: true
+            - NetworkCardIndex: 5
+              DeviceIndex: 0
+              InterfaceType: efa-only
+              SubnetId: !Ref UltraServerSubnet
+              Groups: [!Ref NodeSecurityGroupId, !Ref ClusterSecurityGroupId]
+              DeleteOnTermination: true
+            - NetworkCardIndex: 9
+              DeviceIndex: 0
+              InterfaceType: efa-only
+              SubnetId: !Ref UltraServerSubnet
+              Groups: [!Ref NodeSecurityGroupId, !Ref ClusterSecurityGroupId]
+              DeleteOnTermination: true
+            - NetworkCardIndex: 13
+              DeviceIndex: 0
+              InterfaceType: efa-only
+              SubnetId: !Ref UltraServerSubnet
+              Groups: [!Ref NodeSecurityGroupId, !Ref ClusterSecurityGroupId]
+              DeleteOnTermination: true
+        # A self-managed node gets no bootstrap data from EKS, so the NodeConfig is complete. RAID0
+        # puts containerd and the kubelet on the instance store volumes. The second part runs the
+        # two commands that disable and mask the host's IMEX service, which is NVIDIA's
+        # instruction when the NVIDIA DRA driver runs the IMEX daemons of ComputeDomains in pods.
+        # Step 2b of tests/ultraserver-test.md reads the unit's state.
+        UserData:
+          Fn::Base64: !Sub |
+            MIME-Version: 1.0
+            Content-Type: multipart/mixed; boundary="BOUNDARY"
+
+            --BOUNDARY
+            Content-Type: application/node.eks.aws
+
+            ---
+            apiVersion: node.eks.aws/v1alpha1
+            kind: NodeConfig
+            spec:
+              cluster:
+                name: ${ClusterName}
+                apiServerEndpoint: ${ClusterEndpoint}
+                certificateAuthority: ${ClusterCertificateAuthority}
+                cidr: ${ClusterServiceCidr}
+              instance:
+                localStorage:
+                  strategy: RAID0
+
+            --BOUNDARY
+            Content-Type: text/x-shellscript; charset="us-ascii"
+
+            #!/bin/bash
+            systemctl disable --now nvidia-imex.service || true
+            systemctl mask nvidia-imex.service || true
+
+            --BOUNDARY--
+        TagSpecifications:
+          - ResourceType: instance
+            Tags:
+              - Key: Name
+                Value: !Sub "${AWS::StackName}-${NodeGroupName}"
+              - Key: !Sub "kubernetes.io/cluster/${ClusterName}"
+                Value: owned
+
+  # A change to the launch template applies to instances launched after it; running ones stay.
+  NodeGroup:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    Condition: CreateGroup
+    DependsOn: [NodeAccessEntry, UltraServerSubnetRoute]
+    Properties:
+      AutoScalingGroupName: !Sub "${AWS::StackName}-${NodeGroupName}"
+      VPCZoneIdentifier:
+        - !Ref UltraServerSubnet
+      MinSize: !Ref UltraServerNodeCount
+      MaxSize: !Ref UltraServerNodeCount
+      DesiredCapacity: !Ref UltraServerNodeCount
+      LaunchTemplate:
+        LaunchTemplateId: !Ref NodeLaunchTemplate
+        Version: !GetAtt NodeLaunchTemplate.LatestVersionNumber
+
+Outputs:
+  NodeRoleArn:
+    Description: IAM role of the UltraServer nodes.
+    Value: !GetAtt NodeRole.Arn
+  NodeAccessEntryType:
+    Description: Type of the access entry created for the node role.
+    Value: !FindInMap [UltraServer, !Ref UltraServerInstanceType, AccessEntryType]
+  UltraServerSubnetId:
+    Description: Subnet the stack created for the UltraServer nodes.
+    Value: !Ref UltraServerSubnet
+  NodeLaunchTemplateId:
+    Description: Launch template of the UltraServer nodes.
+    Value: !Ref NodeLaunchTemplate
+  NodeLaunchTemplateVersion:
+    Description: Latest version of the launch template.
+    Value: !GetAtt NodeLaunchTemplate.LatestVersionNumber
+  NodeAutoScalingGroupName:
+    Condition: CreateGroup
+    Description: Auto Scaling group of the UltraServer nodes.
+    Value: !Ref NodeGroup
