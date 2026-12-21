@@ -32,10 +32,10 @@ it directly.
 
 | Parameter | Default | Purpose |
 |---|---|---|
-| `SlurmVersion` | `25.11` | Slurm version (`25.05` or `25.11`). Drives which monitoring you get (Slurm OpenMetrics is 25.11+ only) and is also passed to the `install-enroot-pyxis` lifecycle action so the right-version Pyxis is installed; see [OPERATIONS.md §1](./OPERATIONS.md#1-slurm-version-selection) |
+| `SlurmVersion` | `25.11` | Slurm version (`25.05`, `25.11` or `26.05`). Drives which monitoring you get (Slurm OpenMetrics is 25.11+ only) and is also passed to the `install-enroot-pyxis` lifecycle action so the right-version Pyxis is installed; see [OPERATIONS.md §1](./OPERATIONS.md#1-slurm-version-selection) |
 | `LoginNodeInstanceType` | `m6i.4xlarge` | Login node instance type |
 | `RootVolumeSize` | `300` | Root EBS volume size (GiB) on every node (login + compute); 300 leaves room for large container images (Megatron `.sqsh` ~20 GB) |
-| `AmiId` | *(empty → SSM auto-resolve)* | AMI ID for every node group. **Empty (default) auto-resolves to the latest PCS-Ready Deep Learning AMI** (Ubuntu 24.04, x86_64) from SSM (`/aws/service/pcs/ami/dlami-base-ubuntu2404/x86_64/latest/ami-id`). For production, **pin to a specific `ami-xxx`** so a later scale-out cannot drift onto a newer base. Use a custom AMI built off the PCS-Ready DLAMI base (e.g. via [`pcs-ready-dlami-with-enroot-pyxis.yaml`](../README.md#85-pre-baking-enrootpyxis-into-a-custom-ami)) when you want Enroot/Pyxis pre-baked or other customizations. The AMI must carry **PCS agent >= 1.5.0-1** (PCS-Ready DLAMI builds since 2026-07-20 — see [PCS-READY-DLAMI.md](./PCS-READY-DLAMI.md)): node setup runs through node lifecycle actions, which older agents don't support. See [OPERATIONS.md §2.5](./OPERATIONS.md#25-ami-selection-amiid--pin-in-production) |
+| `AmiId` | *(empty → SSM auto-resolve)* | AMI ID for every node group. **Empty (default) auto-resolves to the latest PCS-Ready Deep Learning AMI** (Ubuntu 24.04, x86_64) from SSM (`/aws/service/pcs/ami/dlami-base-ubuntu2404/x86_64/latest/ami-id`). For production, **pin to a specific `ami-xxx`** so a later scale-out cannot drift onto a newer base. Use a custom AMI built off the PCS-Ready DLAMI base (e.g. via [`pcs-ready-dlami-with-enroot-pyxis.yaml`](../README.md#85-pre-baking-enrootpyxis-into-a-custom-ami)) when you want Enroot/Pyxis pre-baked or other customizations. The AMI must carry **PCS agent >= 1.5.0-1** (PCS-Ready DLAMI builds since 2026-07-20 — see [PCS-READY-DLAMI.md](./PCS-READY-DLAMI.md)): node setup runs through node lifecycle actions, which older agents don't support. See [OPERATIONS.md §2.5](./OPERATIONS.md#25-ami-selection-amiid--pin-in-production) With `SlurmVersion=26.05` the AMI must also ship Slurm 26.05; see [OPERATIONS.md §1](./OPERATIONS.md#1-slurm-version-selection). |
 | `SSHAccessCidr` | *(empty)* | When set to a CIDR, opens SSH/22 on the login node to that CIDR via a login-only security group (attached to the login node only, never compute). Empty (default) = SSH over SSM only. Set to your office/VPN range for direct `ssh`/`scp`/VS Code Remote (common for multi-user clusters) |
 | `ManagedAccounting` | `disabled` | Enable Slurm managed accounting (requires Slurm 24.11+) |
 | `AccountingPolicyEnforcement` | `none` | Slurm accounting policy enforcement (`none` or `associations,limits,safe`) |
@@ -54,18 +54,18 @@ it directly.
 | `OnDemandPlacementGroupName` | *(empty)* | Existing cluster placement group name to launch nodes into. Empty + `OnDemandEfaInterfaceCount > 0` auto-creates a per-CNG cluster placement group; supplying a name reuses an existing one (e.g. shared across multiple CPU CNGs, or a customer-owned CPG holding reserved capacity). A supplied name is honored with or without EFA (so a CPG-held targeted ODCR is consumable on non-EFA types); empty + EFA off = no placement group, as before. Also accepts a placement group ID (`pg-…`), required for a group shared from another account; a value starting with `pg-` is treated as an ID. The GPU queue's equivalent is `PseriesPlacementGroupName` |
 | `OnDemandCapacityReservationId` | *(empty)* | **Targeted ODCR** ID for the CPU queue: launches bill On-Demand against the reservation, everything else (EFA, placement) is unaffected. Leave empty for plain On-Demand; an "open" ODCR is consumed automatically and must not be listed here. The reservation's instance type / AZ must match `OnDemandInstanceType` / `PrimarySubnetAZ`. Keep `OnDemandMaxCount` ≤ the reservation's instance count — a direct ODCR target does not backfill with On-Demand, so launches beyond the reservation fail |
 
-## 4. GPU Compute Node Group — P5/P6 (Optional)
+## 4. GPU Compute Node Group — P5/P6/G7 (Optional)
 
 See [GPU compute](../README.md#gpu-compute-p5p6) for instance/EFA/capacity guidance.
 
 | Parameter | Default | Purpose |
 |---|---|---|
-| `DeployPseriesCNG` | `false` | Deploy a GPU (P5/P6) queue |
-| `PseriesInstanceType` | `p5.48xlarge` | GPU instance type; selects the matching multi-NIC template **and** EFA interface count automatically |
+| `DeployPseriesCNG` | `false` | Deploy a GPU (P5/P6/G7) queue |
+| `PseriesInstanceType` | `p5.48xlarge` | GPU instance type; selects the matching multi-NIC template **and** EFA interface count automatically. Includes `g7.48xlarge` via `add-cng.yaml` with two EFA interfaces |
 | `PseriesMinCount` | `0` | GPU queue minimum nodes |
 | `PseriesMaxCount` | `4` | GPU queue maximum nodes |
 | `CapacityReservationId` | *(empty)* | Capacity reservation ID for the GPU queue — a Capacity **Block** or a **targeted ODCR**, per `CapacityReservationType`. Leave empty for On-Demand; an "open" ODCR is consumed automatically and must not be listed here. For a targeted ODCR keep `PseriesMaxCount` ≤ the reservation's instance count — a direct ODCR target does not backfill with On-Demand, so launches beyond the reservation fail |
-| `CapacityReservationType` | `capacity-block` | How `CapacityReservationId` is consumed: `capacity-block` (sets `MarketType=capacity-block`; the reservation's own placement is used) or `targeted-odcr` (On-Demand billing against the reservation; keeps the cluster placement group). Ignored when the ID is empty |
+| `CapacityReservationType` | `capacity-block` | How `CapacityReservationId` is consumed: `capacity-block` (sets `MarketType=capacity-block`; the reservation's own placement is used) or `targeted-odcr` (On-Demand billing against the reservation; keeps the cluster placement group). Ignored when the ID is empty. G7 reservation IDs require `targeted-odcr` |
 | `PseriesPlacementGroupName` | *(empty)* | Existing cluster placement group for the GPU queue — e.g. to consume a targeted ODCR held in a customer-owned CPG. Empty auto-creates a per-CNG placement group. Also accepts a placement group ID (`pg-…`), required for a group shared from another account; a value starting with `pg-` is treated as an ID. Ignored on the Capacity Block path |
 | `PseriesCngName` | `gpu-p5` | GPU node-group name |
 | `PseriesQueueName` | `gpu-p5` | GPU Slurm queue name |
@@ -122,3 +122,8 @@ the filesystems, Region availability, and the "deploy small, expand after" tip.
 |---|---|---|
 | `S3BucketName` | `awsome-distributed-ai` | S3 bucket the nested templates **and the boot-time lifecycle scripts** (`scripts/*.sh`) are fetched from. The compute instance role's S3 read is load-bearing: a node that cannot fetch its mount script is terminated and replaced. Point this at your own bucket only after syncing **both** templates and scripts to it (see [DEPLOY-TESTING](./DEPLOY-TESTING.md)). |
 | `S3KeyPrefix` | `templates/aws-pcs/` | S3 key prefix for the nested templates and the `scripts/` boot scripts under it |
+
+For direct `add-cng.yaml` callers, `CapacityReservationType` defaults to
+`targeted-odcr`, preserving CPU reservation behavior. The deploy-all GPU
+parameter retains its `capacity-block` default and forwards it explicitly.
+G7 uses two EFA interfaces and requires `targeted-odcr` for a reservation.

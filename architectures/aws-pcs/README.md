@@ -2,7 +2,7 @@
 
 This repository provides reference architectures and deployment templates for setting up distributed training clusters using [AWS Parallel Computing Service (PCS)](https://aws.amazon.com/pcs/). AWS Parallel Computing Service is a fully managed service that makes it easy to run and scale HPC workloads using Slurm scheduler. These architectures are optimized for machine learning workloads and ship dedicated multi-NIC EFA launch templates for the **P5 / P5e / P5en / P6-B200 / P6-B300** GPU families with shared filesystems (FSx for Lustre scratch, and FSx for OpenZFS or Amazon EFS home directories).
 
-> **Upstream Repository**: These templates are based on [aws-samples/aws-hpc-recipes](https://github.com/aws-samples/aws-hpc-recipes/tree/main/recipes/pcs), customized for ML workloads: container support (Enroot/Pyxis) installable at first boot without an AMI build, built-in monitoring, updated Slurm versions (25.05/25.11), and dedicated P5/P6 multi-NIC EFA templates. The templates in this repository are maintained independently and may diverge from the upstream recipes.
+> **Upstream Repository**: These templates are based on [aws-samples/aws-hpc-recipes](https://github.com/aws-samples/aws-hpc-recipes/tree/main/recipes/pcs), customized for ML workloads: container support (Enroot/Pyxis) installable at first boot without an AMI build, built-in monitoring, updated Slurm versions (25.05/25.11/26.05), and dedicated P5/P6 multi-NIC EFA templates. The templates in this repository are maintained independently and may diverge from the upstream recipes.
 
 ## 1. Key Features
 
@@ -24,7 +24,7 @@ A default deployment (`pcs-ml-cluster-deploy-all.yaml`) provisions:
 
 - VPC with a public subnet and private subnets in up to 3 AZs, a NAT gateway (primary AZ), and an S3 endpoint
 - FSx for Lustre (`/fsx`, high-performance shared scratch) and FSx for OpenZFS (`/home`); `/home` on Amazon EFS and no `/fsx` are options
-- PCS cluster with the Slurm scheduler (25.05 or 25.11), on the PCS-Ready DLAMI
+- PCS cluster with the Slurm scheduler (25.05, 25.11 or 26.05), on the PCS-Ready DLAMI
 - Login node group (public subnet) with the monitoring stack (Prometheus + Grafana + Nginx); SSH/Grafana can be opened to a trusted CIDR
 - CPU compute node group (private subnet); EFA can be enabled for HPC/MPI workloads
 - Optional GPU (P5/P6) node group with multi-NIC EFA, plus DCGM Exporter for the GPU dashboards
@@ -116,7 +116,7 @@ complete reference see [PARAMETERS.md](./docs/PARAMETERS.md).
 
 | Parameter | Default | Purpose |
 |---|---|---|
-| `SlurmVersion` | `25.11` | `25.05` or `25.11`; 25.11 is needed for the Slurm OpenMetrics dashboards. See [OPERATIONS.md §1](./docs/OPERATIONS.md#1-slurm-version-selection) |
+| `SlurmVersion` | `25.11` | `25.05`, `25.11` or `26.05`; 25.11 or later is needed for the Slurm OpenMetrics dashboards. See [OPERATIONS.md §1](./docs/OPERATIONS.md#1-slurm-version-selection) |
 | `AmiId` | *(empty → SSM auto)* | Empty auto-resolves the latest PCS-Ready DLAMI. See [AMI and container runtime](#ami-and-container-runtime) |
 | `SSHAccessCidr` | *(empty)* | Open SSH/22 on the login node to a trusted CIDR (default: SSM only). See [§6](#6-accessing-the-cluster) |
 
@@ -132,7 +132,7 @@ complete reference see [PARAMETERS.md](./docs/PARAMETERS.md).
 
 | Parameter | Default | Purpose |
 |---|---|---|
-| `DeployPseriesCNG` | `false` | Deploy a multi-NIC GPU (P5/P6) queue |
+| `DeployPseriesCNG` | `false` | Deploy a multi-NIC GPU (P5/P6/G7) queue |
 | `PseriesInstanceType` | `p5.48xlarge` | Picks the matching template + EFA NIC count automatically. See [GPU compute](#gpu-compute-p5p6) for the accepted types |
 | `CapacityReservationId` | *(empty)* | Capacity reservation ID for the GPU queue (a Capacity Block or a targeted ODCR); empty for On-Demand / open ODCR |
 | `CapacityReservationType` | `capacity-block` | How the reservation ID is consumed: Capacity **Block** (`MarketType=capacity-block`) or **targeted ODCR** (On-Demand billing, placement group kept). Ignored when the ID is empty |
@@ -193,6 +193,7 @@ automatically.
 | `p5en.48xlarge` | 8× H200 | 16 | `add-cng-p5.yaml` |
 | `p6-b200.48xlarge` | 8× B200 | 8 | `add-cng-p6-b200.yaml` |
 | `p6-b300.48xlarge` | 8× B300 | 16 (of 17 interfaces; the primary is ENA-only) | `add-cng-p6-b300.yaml` |
+| `g7.48xlarge` | 8 | 2 | `add-cng.yaml` (`EfaInterfaceCount=2`) |
 
 **Capacity options:**
 
@@ -203,6 +204,8 @@ automatically.
 
 The CPU queue takes a targeted ODCR too, via `OnDemandCapacityReservationId`
 (no type parameter — Capacity Blocks don't exist for CPU instance families).
+
+`PseriesPlacementGroupName` reuses an existing GPU cluster placement group; empty creates one for On-Demand/targeted ODCR. It is ignored for Capacity Blocks. For a G7 queue, set `DeployPseriesCNG=true`, `PseriesInstanceType=g7.48xlarge`, and (for a reservation) `CapacityReservationType=targeted-odcr`; set min/max counts and the reservation ID explicitly. The reservation's AZ, type and placement group must match. These local template contracts do not establish a published G7 release or participant provisioning.
 
 > **Capacity Block billing:** a block bills for its whole reserved window once it
 > starts and cannot be stopped early. When the block is active, run the GPU node
@@ -611,9 +614,8 @@ NCCL, FSDP), see the [Test & Validation Guide](tests/README.md).
 
 > **Note — monitoring across login-node replacement.** Prometheus + Grafana run on the
 > (single) login node. Metric collection, the Grafana password, and the built-in
-> dashboards all recover automatically if the login node is replaced — but the
-> **historical metrics and any custom dashboards are lost** (the TSDB / Grafana DB are
-> node-local). Export custom dashboards to JSON if you need them to persist. Details:
+> dashboards all recover automatically if the login node is replaced, and the metric
+> history, custom dashboards and other Grafana state are kept on shared `/home`. Details:
 > [OPERATIONS.md §3.2](./docs/OPERATIONS.md#32-monitoring-across-a-login-node-stop--replacement).
 
 ---

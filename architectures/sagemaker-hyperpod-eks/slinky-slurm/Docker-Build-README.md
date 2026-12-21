@@ -24,10 +24,10 @@ aws ecr get-login-password --region us-east-1 \
 --password-stdin 763104351884.dkr.ecr.us-east-1.amazonaws.com
 
 # on a Mac
-docker buildx build --platform linux/amd64 -t dlc-slurmd:25.11.1-ubuntu24.04 -f dlc-slurmd.Dockerfile .
+docker buildx build --platform linux/amd64 -t dlc-slurmd:26.05.6-ubuntu24.04 -f dlc-slurmd.Dockerfile .
 
 # on Linux
-# docker build -t dlc-slurmd:25.11.1-ubuntu24.04 -f dlc-slurmd.Dockerfile .
+# docker build -t dlc-slurmd:26.05.6-ubuntu24.04 -f dlc-slurmd.Dockerfile .
 
 ```
 
@@ -37,7 +37,7 @@ Verify Python 3.12.8 + PyTorch 2.6.0 + CUDA 12.6 + NCCL 2.23.4
 
 ```
 
-docker run  --platform linux/amd64 -it --entrypoint=/bin/bash dlc-slurmd:25.11.1-ubuntu24.04
+docker run  --platform linux/amd64 -it --entrypoint=/bin/bash dlc-slurmd:26.05.6-ubuntu24.04
 
 python3 --version
 # Python 3.12.8
@@ -95,8 +95,8 @@ Tag the image:
 
 ```
 
-docker tag dlc-slurmd:25.11.1-ubuntu24.04 \
- ${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/dlc-slurmd:25.11.1-ubuntu24.04
+docker tag dlc-slurmd:26.05.6-ubuntu24.04 \
+ ${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/dlc-slurmd:26.05.6-ubuntu24.04
  
 ```
 
@@ -104,7 +104,7 @@ Push the image to an ECR repo:
 
 ```
 
-docker push ${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/dlc-slurmd:25.11.1-ubuntu24.04
+docker push ${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/dlc-slurmd:26.05.6-ubuntu24.04
 
 ```
 
@@ -113,7 +113,7 @@ Test ECR access:
 ```
 
 kubectl run test-pod \
- --image=${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/dlc-slurmd:25.11.1-ubuntu24.04 \
+ --image=${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/dlc-slurmd:26.05.6-ubuntu24.04 \
  --restart=Never \
  --image-pull-policy=Always
 
@@ -141,19 +141,19 @@ kubectl -n slurm patch nodeset.slinky.slurm.net \
   $NODESET_NAME \
   --type='json' \
   -p="[
-    {\"op\": \"replace\", \"path\": \"/spec/template/spec/containers/0/image\", \"value\":\"${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/dlc-slurmd:25.11.1-ubuntu24.04\"},
-    {\"op\": \"replace\", \"path\": \"/spec/template/spec/containers/0/imagePullPolicy\", \"value\":\"Always\"}
+    {\"op\": \"replace\", \"path\": \"/spec/slurmd/image\", \"value\":\"${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/dlc-slurmd:26.05.6-ubuntu24.04\"},
+    {\"op\": \"replace\", \"path\": \"/spec/slurmd/imagePullPolicy\", \"value\":\"Always\"}
   ]"
   
 ```
 
-Scale the Slinky NodeSet down and back up to trigger replacement:
+Scale the Slinky NodeSet down and back up to trigger replacement, restoring the
+replica count it had before (the `--instance-count` used at deployment):
 
 ```
+export NODESET_REPLICAS=$(kubectl -n slurm get nodeset $NODESET_NAME -o jsonpath='{.spec.replicas}')
 
 kubectl -n slurm scale nodeset/$NODESET_NAME --replicas=0
 
-
-kubectl -n slurm scale nodeset/$NODESET_NAME --replicas=4
-
+kubectl -n slurm scale nodeset/$NODESET_NAME --replicas=$NODESET_REPLICAS
 ```

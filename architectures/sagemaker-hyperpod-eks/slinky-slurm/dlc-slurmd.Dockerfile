@@ -8,7 +8,7 @@ FROM 763104351884.dkr.ecr.us-east-1.amazonaws.com/pytorch-training:2.6.0-gpu-py3
 # (CUDA, EFA, NCCL, OpenMPI, Python) are dynamically linked against glibc, but
 # glibc is backward-compatible: binaries built against 22.04's glibc 2.35 run on
 # 24.04's glibc 2.39. The reverse direction (newer -> older) would break.
-FROM ghcr.io/slinkyproject/slurmd:25.11.1-ubuntu24.04
+FROM ghcr.io/slinkyproject/slurmd:26.05.6-ubuntu24.04
 
 ARG PYTHON_SHORT_VERSION=3.12
 

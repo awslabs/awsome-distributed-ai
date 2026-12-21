@@ -2,12 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Slinky Slurm Helm values template for HyperPod EKS.
-# Chart: oci://ghcr.io/slinkyproject/charts/slurm v1.0.1
+# Chart: oci://ghcr.io/slinkyproject/charts/slurm v1.3.0
 #
 # Shell template variables (substituted by setup.sh):
 #   ${ssh_key}              - SSH public key for root login access
 #   ${image_repository}     - ECR image repository URI for slurmd DLC
-#   ${image_tag}            - Container image tag (e.g. 25.11.1-ubuntu24.04)
+#   ${image_tag}            - Container image tag (e.g. 26.05.6-ubuntu24.04)
 #   ${mgmt_instance_type}   - Management node instance type (e.g. ml.m5.2xlarge)
 #   ${accel_instance_type}  - Accelerated node instance type (e.g. ml.g5.8xlarge)
 #   ${gpu_count}            - GPUs per compute pod (auto-discovered from instance type)
@@ -15,6 +15,7 @@
 #   ${gpu_gres}             - GRES string (e.g. gpu:a10g:1, gpu:h100:8, gpu:l4:4)
 #   ${replicas}             - Number of compute replicas (matches --instance-count)
 #   ${pvc_name}             - PVC name for FSx for Lustre (e.g. fsx-claim)
+#   ${ip_address}           - Deployer's public IP for the login NLB source range
 
 # Inter-pod anti-affinity and node affinity for non-compute components
 commonAffinity: &commonAffinity
@@ -38,7 +39,37 @@ commonAffinity: &commonAffinity
         topologyKey: "kubernetes.io/hostname"
 
 # Slurm controller (slurmctld) configurations.
+# NOTE: All Slurm components are pinned to the same Slurm patch release as the
+# slurmd base image in dlc-slurmd.Dockerfile, so controller and compute nodes
+# run an identical Slurm build. The chart default is 26.05-ubuntu26.04.
 controller:
+  slurmctld:
+    image:
+      repository: ghcr.io/slinkyproject/slurmctld
+      tag: &slurmImageTag 26.05.6-ubuntu24.04
+  reconfigure:
+    image:
+      repository: ghcr.io/slinkyproject/slurmctld
+      tag: *slurmImageTag
+  # NOTE: Chart v1.2.0+ no longer sets these in slurm.conf by default.
+  # They are required for GPU GRES scheduling, cgroup process tracking,
+  # GPU accounting, and returning recovered nodes to service.
+  # Ref: https://slurm.schedmd.com/slurm.conf.html
+  extraConfMap:
+    AccountingStorageTRES:
+      - gres/gpu
+    GresTypes:
+      - gpu
+    JobAcctGatherType: jobacct_gather/cgroup
+    ProctrackType: proctrack/cgroup
+    PrologFlags:
+      - Contain
+    ReturnToService: 2
+    TaskPlugin:
+      - task/affinity
+      - task/cgroup
+    SlurmctldParameters:
+      - enable_stepmgr
   persistence:
     storageClassName: gp3
   podSpec:
@@ -51,11 +82,19 @@ controller:
 # Slurm accounting (slurmdbd) configurations.
 accounting:
   enabled: true
+  slurmdbd:
+    image:
+      repository: ghcr.io/slinkyproject/slurmdbd
+      tag: *slurmImageTag
   podSpec:
     affinity: *commonAffinity
 
 # Slurm REST API (slurmrestd) configurations.
 restapi:
+  slurmrestd:
+    image:
+      repository: ghcr.io/slinkyproject/slurmrestd
+      tag: *slurmImageTag
   podSpec:
     affinity: *commonAffinity
 
@@ -65,7 +104,17 @@ loginsets:
     enabled: true
     replicas: 1
     login:
+      image:
+        repository: ghcr.io/slinkyproject/login
+        tag: *slurmImageTag
       volumeMounts:
+        # sshd drop-in from the slurm-login-sshd-config ConfigMap (see extraObjects).
+        # NOTE: extraSshdConfig is deprecated as of chart v1.3.0.
+        # Ref: https://github.com/SlinkyProject/slurm-operator/blob/v1.3.0/docs/usage/ssh-access.md
+        - name: sshd-config
+          mountPath: /etc/ssh/sshd_config.d/10-slinky.conf
+          subPath: 10-slinky.conf
+          readOnly: true
         - name: fsx-lustre
           mountPath: /fsx
         # Uncomment to mount FSx for OpenZFS
@@ -73,16 +122,12 @@ loginsets:
         #   mountPath: /home
     rootSshAuthorizedKeys: |
       ${ssh_key}
-    extraSshdConfig: |
-      AuthorizedKeysFile /root/.ssh/authorized_keys
-      ChallengeResponseAuthentication no
-      PasswordAuthentication no
-      PubkeyAuthentication yes
-      PermitRootLogin yes
-      Port 22
     podSpec:
       affinity: *commonAffinity
       volumes:
+        - name: sshd-config
+          configMap:
+            name: slurm-login-sshd-config
         - name: fsx-lustre
           persistentVolumeClaim:
             claimName: ${pvc_name}
@@ -90,9 +135,24 @@ loginsets:
         # - name: fsx-openzfs
         #   persistentVolumeClaim:
         #     claimName: openzfs-claim
+    # The login Service is created with its NLB settings so the AWS Load
+    # Balancer Controller provisions the final internet-facing NLB once.
+    # Patching them in afterwards made the controller replace an internal
+    # NLB, and the operator then failed every reconcile because the webhook-set
+    # spec.loadBalancerClass cannot change once set.
+    # ${ip_address} is the deployer's public IP, substituted by setup.sh.
     service:
+      metadata:
+        annotations:
+          service.beta.kubernetes.io/aws-load-balancer-type: nlb
+          service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing
+          service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: ip
+          service.beta.kubernetes.io/aws-load-balancer-healthcheck-port: "22"
+          service.beta.kubernetes.io/aws-load-balancer-target-group-attributes: preserve_client_ip.enabled=true
+          service.beta.kubernetes.io/load-balancer-source-ranges: "${ip_address}/32"
       spec:
         type: LoadBalancer
+        loadBalancerClass: service.k8s.aws/nlb
       port: 22
 
 # Slurm compute (slurmd) configurations.
@@ -140,6 +200,14 @@ nodesets:
         #     claimName: openzfs-claim
     extraConfMap:
       Gres: ["${gpu_gres}"]
+    # NOTE: Chart v1.1.0+ defaults partition.enabled to false, and v1.2.0+
+    # removed the default "all" partition. Without this, jobs have no partition.
+    partition:
+      enabled: true
+      configMap:
+        Default: "YES"
+        MaxTime: UNLIMITED
+        State: UP
 
 # Enable DCGM GPU-to-job mapping integration
 vendor:
@@ -151,3 +219,26 @@ vendor:
 configFiles:
   gres.conf: |
     AutoDetect=nvidia
+
+# Extra Kubernetes objects managed with the Helm release.
+extraObjects:
+  # sshd drop-in for the login pods. The login image's /etc/ssh/sshd_config
+  # includes /etc/ssh/sshd_config.d/*.conf first, and sshd keeps the first
+  # value seen for each keyword, so these settings take precedence.
+  # sshd reads them at start: after a change, delete the login pod
+  # (kubectl -n slurm delete pod -l app.kubernetes.io/name=login).
+  # ClientAliveInterval keeps idle SSH sessions open through the NLB
+  # (350 second idle timeout).
+  - apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: slurm-login-sshd-config
+      namespace: slurm
+    data:
+      10-slinky.conf: |
+        PubkeyAuthentication yes
+        PasswordAuthentication no
+        KbdInteractiveAuthentication no
+        PermitRootLogin prohibit-password
+        ClientAliveInterval 60
+        ClientAliveCountMax 3

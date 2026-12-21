@@ -1,0 +1,49 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# Two pods on different instances of one NVLink domain, ${GPUS} GPUs each, sharing a ComputeDomain
+# (IMEX channel). A template: run.sh fills in the image, role, target IP, GPU count and settings.
+# Requires the NVIDIA DRA driver with ComputeDomains enabled.
+apiVersion: resource.nvidia.com/v1beta1
+kind: ComputeDomain
+metadata: { name: nixl-kv-bench }
+spec:
+  numNodes: 0
+  channel:
+    allocationMode: Single
+    resourceClaimTemplate: { name: nixl-kv-bench-channel }
+---
+apiVersion: v1
+kind: Pod
+metadata: { name: nixl-${ROLE}, namespace: default, labels: { app: nixl-kv-bench } }
+spec:
+  restartPolicy: Never
+  affinity:
+    podAntiAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+      - labelSelector: { matchLabels: { app: nixl-kv-bench } }
+        topologyKey: kubernetes.io/hostname
+  resourceClaims:
+  - name: channel
+    resourceClaimTemplateName: nixl-kv-bench-channel
+  containers:
+  - name: main
+    image: ${IMAGE}
+    command: ["python3", "/s/nixl_kv_transfer_bench.py", "${ROLE}"]
+    env:
+    - { name: TARGET_IP, value: "${TARGET_IP}" }
+    - { name: NIXL_THREADS, value: "${NIXL_THREADS}" }
+    - { name: RANKS, value: "${GPUS}" }
+    - { name: UCX_TLS, value: "${UCX_TLS}" }
+    - { name: UCX_CUDA_IPC_ENABLE_MNNVL, value: "y" }
+    - { name: UCX_MEMTYPE_CACHE, value: "n" }
+    - { name: UCX_NET_DEVICES, value: "all" }
+    - { name: UCX_PROTO_INFO, value: "${UCX_PROTO_INFO}" }
+${EXTRA_ENV}    securityContext:
+      runAsUser: 0
+      capabilities: { add: [IPC_LOCK] }
+    resources:
+      claims: [{ name: channel }]
+      limits: { nvidia.com/gpu: "${GPUS}" }
+    volumeMounts: [{ name: s, mountPath: /s }]
+  volumes: [{ name: s, configMap: { name: nixl-kv-bench } }]

@@ -1,6 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: MIT-0
 
+import contextlib
 import functools
 import math
 import time
@@ -58,6 +59,52 @@ def eval_model(model, dataloader, num_batches):
         ppl = -1.0
 
     return loss, ppl
+
+@contextlib.contextmanager
+def _params_on_meta():
+    """Create module parameters on the meta device; buffers stay on CPU."""
+    register_parameter = torch.nn.Module.register_parameter
+
+    def register_on_meta(module, name, param):
+        register_parameter(module, name, param)
+        if param is not None:
+            module._parameters[name] = torch.nn.Parameter(
+                module._parameters[name].to("meta"), requires_grad=param.requires_grad
+            )
+
+    torch.nn.Module.register_parameter = register_on_meta
+    try:
+        yield
+    finally:
+        torch.nn.Module.register_parameter = register_parameter
+
+
+def init_meta_model(model, model_config):
+    """Initialize a model whose storage was allocated with to_empty()."""
+    with torch.no_grad():
+        # transformers 4.57.6 (pinned in requirements.txt) sets norm weights
+        # in _init_weights. Older releases such as 4.37.2, used by the
+        # slinky-slurm DLC image, only initialize Linear/Embedding there, so
+        # set norm weights first; _init_weights overwrites the rest.
+        for module in model.modules():
+            if hasattr(module, "reset_parameters"):
+                module.reset_parameters()
+            elif type(module).__name__.endswith(("RMSNorm", "LayerNorm")):
+                module.weight.fill_(1.0)
+        model.apply(model._init_weights)
+
+        # Non-persistent buffers (e.g. rotary inv_freq) are computed in the
+        # module constructor, so rebuild them on CPU and copy them over. Only
+        # buffers are materialized; parameters go to meta so this stays cheap
+        # for large models.
+        with _params_on_meta():
+            reference = type(model)(model_config)
+        reference_buffers = dict(reference.named_buffers())
+        for name, buffer in model.named_buffers():
+            if name in reference_buffers:
+                buffer.copy_(reference_buffers[name])
+        del reference
+
 
 def train(
         model,
@@ -204,8 +251,12 @@ def main(args):
     # Apply fully_shard to root model
     fully_shard(model, **fsdp_kwargs)
     
-    # Move model from meta device to CUDA
+    # Move model from meta device to CUDA. to_empty() allocates storage but does
+    # not initialize it, so parameters and buffers must be initialized here;
+    # otherwise training starts from all-zero weights and the loss stays at
+    # ln(vocab_size).
     model.to_empty(device=torch.device("cuda"))
+    init_meta_model(model, model_config)
 
     if global_rank == 0:
         logger.info("Wrapped model with FSDP2")

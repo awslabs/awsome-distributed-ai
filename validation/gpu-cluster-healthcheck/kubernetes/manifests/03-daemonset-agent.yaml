@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
@@ -24,6 +26,22 @@ spec:
       # Schedule only on GPU nodes
       nodeSelector:
         nvidia.com/gpu.present: "true"
+
+      # Leave a node while the quarantine Job runs there. The Job labels the
+      # node mode=quarantine before DCGM Level 4 and removes the label at the
+      # end. The DaemonSet controller applies this rule to running pods too:
+      # it deletes the agent pod from the labeled node, which stops the
+      # nv-hostengine that Check 1 started in this container, and creates the
+      # pod again when the label is gone. Level 4 then runs in an engine that
+      # the Job starts, with the Job's memory limit and DCGM_HOME_DIR.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: gpu-healthcheck.aws-samples.io/mode
+                    operator: NotIn
+                    values: ["quarantine"]
 
       # Must not be evicted -- health checks are critical infrastructure
       priorityClassName: system-node-critical
@@ -94,6 +112,11 @@ spec:
             # Results directory inside the container
             - name: RESULTS_DIR
               value: /tmp/gpu-healthcheck-agent
+            # Log file of an nv-hostengine that the checks start in this pod.
+            # DCGM 4.8 creates its diagnostic directory next to that file, and
+            # the default, /var/log, is the host's and mounted read-only.
+            - name: __DCGM_DBG_FILE
+              value: /tmp/nv-hostengine.log
 
           securityContext:
             privileged: true
@@ -102,9 +125,11 @@ spec:
             requests:
               cpu: 100m
               memory: 256Mi
+            # DCGM 4.8 Level 2 peaked at 4.1 GiB in this container on
+            # p7n-verarubin.88xlarge (64 KB pages); with 2Gi it was OOMKilled.
             limits:
               cpu: "2"
-              memory: 2Gi
+              memory: 8Gi
 
           # NOTE: This DaemonSet does NOT request nvidia.com/gpu resources.
           # It accesses GPUs via device files in privileged mode so that it

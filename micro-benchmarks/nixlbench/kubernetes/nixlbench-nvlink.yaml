@@ -1,0 +1,90 @@
+# nixlbench between two B200 GPUs of one p6-b200.48xlarge instance over NVLink: 1 pod x 2 GPUs,
+# NIXL UCX backend, GPU memory to GPU memory. Both nixlbench processes run in the same pod, so
+# they share a PID namespace and the UCX cuda_ipc transport can map the peer GPU's buffer.
+# The pod runs the cases in CASES and prints the NVLink counters of both GPUs before and after
+# each case. The default case uses nixlbench's cudaMalloc buffers, which UCX shares with legacy
+# CUDA IPC handles.
+# Set the image field to an image built from nixlbench.Dockerfile.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nixlbench-nvlink
+spec:
+  completions: 1
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        app: nixlbench-nvlink
+    spec:
+      restartPolicy: Never
+      nodeSelector:
+        node.kubernetes.io/instance-type: p6-b200.48xlarge
+      containers:
+      - image: <account>.dkr.ecr.<region>.amazonaws.com/<image>:<tag>
+        imagePullPolicy: IfNotPresent
+        name: nixlbench
+        env:
+        # One case per line: extra nixlbench options, or "default" for none, for example
+        # "--start_block_size 1048576 --max_block_size 67108864 --num_threads 4".
+        # "--enable_vmm" (cuMemCreate buffers with fabric handles) needs an IMEX channel in the pod.
+        - name: CASES
+          value: |
+            default
+        - name: NIXL_LOG_LEVEL
+          value: INFO
+        # UCX prints the protocol and transport it selected for each operation.
+        - name: UCX_PROTO_INFO
+          value: "y"
+        command:
+        - /bin/bash
+        - -c
+        - |
+          set -uo pipefail
+          nvidia-smi -L
+          mapfile -t LINES <<< "${CASES}"
+          N=0
+          for LINE in "${LINES[@]}"; do
+            [ -n "${LINE// }" ] || continue
+            N=$((N + 1))
+            EXTRA="${LINE}"
+            if [ "${EXTRA}" = default ]; then EXTRA=""; fi
+            ARGS="--runtime_type ASIO --asio_address 127.0.0.1 --asio_port 23456 --backend UCX \
+              --initiator_seg_type VRAM --target_seg_type VRAM --check_consistency ${EXTRA}"
+            echo "=== case ${N}: ${LINE}"
+            echo "=== case ${N}: NVLink counters before"
+            nvidia-smi nvlink -gt d
+            echo "=== case ${N}: nixlbench"
+            # nixlbench puts its buffer on CUDA device 0 of each process. The first process binds
+            # 127.0.0.1:23456 and becomes the initiator on GPU 0. The second one cannot bind, so it
+            # connects and becomes the target on GPU 1. Both processes see both GPUs.
+            CUDA_VISIBLE_DEVICES=0,1 nixlbench ${ARGS} > /tmp/initiator.log 2>&1 &
+            INITIATOR=$!
+            sleep 5
+            CUDA_VISIBLE_DEVICES=1,0 nixlbench ${ARGS} > /tmp/target.log 2>&1 \
+              || echo "=== case ${N}: target exited with $?"
+            wait "${INITIATOR}" || echo "=== case ${N}: initiator exited with $?"
+            sed 's/^/[initiator] /' /tmp/initiator.log
+            sed 's/^/[target] /' /tmp/target.log
+            echo "=== case ${N}: NVLink counters after"
+            nvidia-smi nvlink -gt d
+          done
+        securityContext:
+          capabilities:
+            add:
+            - IPC_LOCK
+        volumeMounts:
+        - name: shmem
+          mountPath: /dev/shm
+        resources:
+          limits:
+            nvidia.com/gpu: 2
+            memory: 64Gi
+          requests:
+            nvidia.com/gpu: 2
+            memory: 64Gi
+      volumes:
+      - name: shmem
+        emptyDir:
+          medium: Memory
+          sizeLimit: 8Gi

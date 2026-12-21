@@ -95,22 +95,14 @@ load 'helpers/setup'
 ## IAM role/policy names ##
 ###########################
 
-@test "destroy.sh: defines LB_CONTROLLER_IAM_ROLE_NAME" {
-    run grep 'LB_CONTROLLER_IAM_ROLE_NAME=' "${PROJECT_DIR}/destroy.sh"
-    assert_success
-    assert_output --partial 'AmazonEKS_LB_Controller_Role_slinky'
+@test "destroy.sh: does not hardcode account-global IAM names" {
+    run grep -E '^(LB_CONTROLLER_IAM_ROLE_NAME|LB_CONTROLLER_IAM_POLICY_NAME|EBS_CSI_IAM_ROLE_NAME)=' "${PROJECT_DIR}/destroy.sh"
+    assert_failure
 }
 
-@test "destroy.sh: defines LB_CONTROLLER_IAM_POLICY_NAME" {
-    run grep 'LB_CONTROLLER_IAM_POLICY_NAME=' "${PROJECT_DIR}/destroy.sh"
+@test "destroy.sh: derives IAM names from EKS_CLUSTER_NAME and AWS_REGION" {
+    run grep 'resolve_iam_names "${EKS_CLUSTER_NAME}" "${AWS_REGION}"' "${PROJECT_DIR}/destroy.sh"
     assert_success
-    assert_output --partial 'AWSLoadBalancerControllerIAMPolicy_slinky'
-}
-
-@test "destroy.sh: defines EBS_CSI_IAM_ROLE_NAME" {
-    run grep 'EBS_CSI_IAM_ROLE_NAME=' "${PROJECT_DIR}/destroy.sh"
-    assert_success
-    assert_output --partial 'AmazonEKS_EBS_CSI_DriverRole_slinky'
 }
 
 @test "destroy.sh: EBS CSI uninstall comes before LB Controller" {
@@ -153,4 +145,34 @@ load 'helpers/setup'
     run grep -A2 'WARNING.*EKS_CLUSTER_NAME.*LB Controller' "${PROJECT_DIR}/destroy.sh"
     assert_success
     assert_output --partial "manual deletion"
+}
+
+###########################
+## BYO cluster / skip IAM #
+###########################
+
+@test "destroy.sh: --help mentions --cluster-name and --skip-iam" {
+    run bash "${PROJECT_DIR}/destroy.sh" --help
+    assert_success
+    assert_output --partial "--cluster-name"
+    assert_output --partial "--skip-iam"
+}
+
+@test "destroy.sh: --cluster-name overrides EKS_CLUSTER_NAME" {
+    run grep -A1 'if \[\[ -n "${CLUSTER_NAME_OVERRIDE}" \]\]' "${PROJECT_DIR}/destroy.sh"
+    assert_success
+    assert_output --partial 'EKS_CLUSTER_NAME="${CLUSTER_NAME_OVERRIDE}"'
+}
+
+@test "destroy.sh: missing cluster name warning says how to fix it" {
+    run grep 'rerun with --cluster-name' "${PROJECT_DIR}/destroy.sh"
+    assert_success
+}
+
+@test "destroy.sh: skipping IAM does not clear AWS_ACCOUNT_ID" {
+    # AWS_ACCOUNT_ID also drives the preserved S3 bucket message.
+    run grep -E '^[[:space:]]*AWS_ACCOUNT_ID=""' "${PROJECT_DIR}/destroy.sh"
+    assert_success
+    assert_line --index 0 --partial 'AWS_ACCOUNT_ID=""'
+    [[ "${#lines[@]}" -eq 1 ]]
 }

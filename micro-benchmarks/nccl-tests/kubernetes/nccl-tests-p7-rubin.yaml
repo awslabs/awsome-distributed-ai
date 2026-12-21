@@ -1,0 +1,91 @@
+# MPIJob for all_reduce_perf on 2x p7-rubin.48xlarge (8 GPUs per node, 1 rank per GPU).
+# Set both image fields to an image built from nccl-tests.Dockerfile with CUDA 13.5.0 or later.
+# The launcher does not override PATH or LD_LIBRARY_PATH; it uses the image environment,
+# which mpirun -x forwards to the workers.
+apiVersion: kubeflow.org/v2beta1
+kind: MPIJob
+metadata:
+  name: nccl-tests-p7-rubin
+spec:
+  runPolicy:
+    cleanPodPolicy: Running
+    backoffLimit: 20
+  slotsPerWorker: 8
+  mpiReplicaSpecs:
+    Launcher:
+      replicas: 1
+      template:
+         spec:
+          restartPolicy: OnFailure
+          containers:
+          - image: <account>.dkr.ecr.<region>.amazonaws.com/<image>:<tag>
+            imagePullPolicy: IfNotPresent
+            name: test-nccl-launcher
+            command:
+            - /opt/amazon/openmpi/bin/mpirun
+            - --allow-run-as-root
+            - --tag-output
+            - -np
+            - "16"
+            - -N
+            - "8"
+            - --bind-to
+            - none
+            - -x
+            - PATH
+            - -x
+            - LD_LIBRARY_PATH
+            - -x
+            - FI_PROVIDER=efa
+            - -x
+            - FI_EFA_FORK_SAFE=1
+            - -x
+            - NCCL_DEBUG=INFO
+            - /opt/nccl-tests/build/all_reduce_perf
+            - -b
+            - "8"
+            - -e
+            - "16G"
+            - -f
+            - "2"
+            - -g
+            - "1"
+            - -c
+            - "1"
+            - -n
+            - "100"
+    Worker:
+      replicas: 2
+      template:
+        spec:
+          nodeSelector:
+            node.kubernetes.io/instance-type: "p7-rubin.48xlarge"
+          containers:
+          - image: <account>.dkr.ecr.<region>.amazonaws.com/<image>:<tag>
+            imagePullPolicy: IfNotPresent
+            name: nccl-tests-worker
+            volumeMounts:
+            - name: shmem
+              mountPath: /dev/shm
+            # vpc.amazonaws.com/efa: 18 requests every EFA device on a node that exposes all 18 network cards as EFA.
+            # If the node exposes only the 16 EFA devices closest to the GPUs, set both values to 16.
+            # Check with: kubectl get node <name> -o jsonpath='{.status.allocatable.vpc\.amazonaws\.com/efa}'
+            # On a node with allocatable=18, requesting 16 does not select which 16 devices are assigned.
+            # In either case, to confirm that the 16 EFA devices closest to the GPUs carried the traffic,
+            # add -x NCCL_DEBUG_SUBSYS=INIT,GRAPH,NET to the mpirun arguments to print the topology and
+            # NET selection, and compare the per-EFA tx/rx counters before and after the run.
+            resources:
+              limits:
+                nvidia.com/gpu: 8
+                hugepages-2Mi: 5120Mi
+                vpc.amazonaws.com/efa: 18
+                memory: 32000Mi
+              requests:
+                nvidia.com/gpu: 8
+                hugepages-2Mi: 5120Mi
+                vpc.amazonaws.com/efa: 18
+                memory: 32000Mi
+          volumes:
+          - name: shmem
+            hostPath:
+              path: /dev/shm

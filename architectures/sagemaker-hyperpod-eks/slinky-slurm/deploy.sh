@@ -233,6 +233,33 @@ deploy_cfn() {
     echo "  Source: ${params_file}"
     echo "  Stack name: ${STACK_NAME}"
 
+    # Check if the stack already exists to choose create vs update
+    local stack_status
+    stack_status=$(aws cloudformation describe-stacks \
+        --stack-name "${STACK_NAME}" \
+        --region "${AWS_REGION}" \
+        --query "Stacks[0].StackStatus" --output text 2>/dev/null || echo "DOES_NOT_EXIST")
+
+    # S3 bucket names are global, so the ResourceNamePrefix gets the account
+    # ID and region appended. An existing stack keeps the prefix it was
+    # created with: changing it on update would replace every resource.
+    local account_id
+    account_id=$(aws sts get-caller-identity --query Account --output text)
+    if [[ "${stack_status}" != "DOES_NOT_EXIST" ]]; then
+        RESOURCE_NAME_PREFIX=$(aws cloudformation describe-stacks \
+            --stack-name "${STACK_NAME}" \
+            --region "${AWS_REGION}" \
+            --query "Stacks[0].Parameters[?ParameterKey=='ResourceNamePrefix'].ParameterValue" \
+            --output text)
+    else
+        local base_prefix
+        base_prefix=$(jq -r \
+            '.[] | select(.ParameterKey == "ResourceNamePrefix") | .ParameterValue' \
+            "${params_file}")
+        resolve_resource_name_prefix "${base_prefix}" "${account_id}" "${AWS_REGION}"
+    fi
+    echo "  Resource name prefix: ${RESOURCE_NAME_PREFIX}"
+
     # Resolve AZ values and instance overrides in the params file
     local resolved_params
     resolved_params=$(resolve_cfn_params \
@@ -241,7 +268,8 @@ deploy_cfn() {
         "${AZ_ID}" \
         "${ACCEL_INSTANCE_TYPE}" \
         "${ACCEL_INSTANCE_COUNT}" \
-        "${TRAINING_PLAN_ARN}")
+        "${TRAINING_PLAN_ARN}" \
+        "${RESOURCE_NAME_PREFIX}")
 
     # Write resolved params to a temp file
     local resolved_file
@@ -269,13 +297,6 @@ deploy_cfn() {
     echo "Deploying CloudFormation stack '${STACK_NAME}'..."
     echo "  Template: ${template_url}"
     echo ""
-
-    # Check if the stack already exists to choose create vs update
-    local stack_status
-    stack_status=$(aws cloudformation describe-stacks \
-        --stack-name "${STACK_NAME}" \
-        --region "${AWS_REGION}" \
-        --query "Stacks[0].StackStatus" --output text 2>/dev/null || echo "DOES_NOT_EXIST")
 
     if [[ "${stack_status}" == "DOES_NOT_EXIST" ]]; then
         echo "  Creating new stack..."
@@ -383,6 +404,7 @@ export VPC_ID="${vpc_id}"
 export PRIVATE_SUBNET_ID="${private_subnet_id}"
 export SECURITY_GROUP_ID="${security_group_id}"
 export STACK_ID="${STACK_NAME}"
+export RESOURCE_NAME_PREFIX="${RESOURCE_NAME_PREFIX}"
 EOF
 
     echo "Environment variables written to: ${env_file}"
@@ -393,6 +415,7 @@ EOF
     echo "  VPC_ID=${vpc_id}"
     echo "  PRIVATE_SUBNET_ID=${private_subnet_id}"
     echo "  SECURITY_GROUP_ID=${security_group_id}"
+    echo "  RESOURCE_NAME_PREFIX=${RESOURCE_NAME_PREFIX}"
     echo ""
     echo "To load these variables into your shell, run:"
     echo "  source ${env_file}"

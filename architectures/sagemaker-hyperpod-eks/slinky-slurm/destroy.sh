@@ -12,11 +12,18 @@ AWS_REGION=$(aws configure get region 2>/dev/null || echo "us-west-2")
 INFRA=""
 STACK_NAME="hp-eks-slinky-stack"
 CODEBUILD_STACK_NAME="slurmd-codebuild-stack"
+CLUSTER_NAME_OVERRIDE=""
+SKIP_IAM=false
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-LB_CONTROLLER_IAM_ROLE_NAME="AmazonEKS_LB_Controller_Role_slinky"
-LB_CONTROLLER_IAM_POLICY_NAME="AWSLoadBalancerControllerIAMPolicy_slinky"
-EBS_CSI_IAM_ROLE_NAME="AmazonEKS_EBS_CSI_DriverRole_slinky"
+# LB_CONTROLLER_IAM_ROLE_NAME, LB_CONTROLLER_IAM_POLICY_NAME and
+# EBS_CSI_IAM_ROLE_NAME are derived from EKS_CLUSTER_NAME by resolve_iam_names.
 EBS_CSI_INLINE_POLICY_NAME="SageMakerHyperPodVolumeAccess"
+
+###########################
+## Source Helper Library ###
+###########################
+
+source "${SCRIPT_DIR}/lib/deploy_helpers.sh"
 
 ###########################
 ###### Usage Function #####
@@ -36,6 +43,10 @@ Required:
 Optional:
   --region <region>         AWS region (default: AWS CLI configured or us-west-2)
   --stack-name <name>       HyperPod CFN stack name (default: hp-eks-slinky-stack)
+  --cluster-name <name>     EKS cluster name (overrides env_vars.sh; needed for
+                            bring-your-own-cluster installs to clean up IAM,
+                            Pod Identity and the EBS CSI addon)
+  --skip-iam                Do not delete the cluster-scoped IAM roles and policy
   --help                    Show this help message
 
 Examples:
@@ -44,6 +55,9 @@ Examples:
 
   # Destroy Terraform-based deployment with custom stack name
   $0 --infra tf --stack-name my-slinky-stack
+
+  # Clean up a bring-your-own-cluster install (no env_vars.sh)
+  $0 --infra cfn --cluster-name my-cluster
 EOF
     exit 0
 }
@@ -65,6 +79,14 @@ while [[ $# -gt 0 ]]; do
         --stack-name)
             STACK_NAME="$2"
             shift 2
+            ;;
+        --cluster-name)
+            CLUSTER_NAME_OVERRIDE="$2"
+            shift 2
+            ;;
+        --skip-iam)
+            SKIP_IAM=true
+            shift
             ;;
         --help)
             usage
@@ -115,12 +137,33 @@ if [[ -f "${SCRIPT_DIR}/env_vars.sh" ]]; then
     source "${SCRIPT_DIR}/env_vars.sh"
 fi
 
+if [[ -n "${CLUSTER_NAME_OVERRIDE}" ]]; then
+    EKS_CLUSTER_NAME="${CLUSTER_NAME_OVERRIDE}"
+fi
+
 AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text 2>/dev/null) || {
     echo "WARNING: Could not determine AWS account ID. Check your AWS credentials."
     echo "  IAM resources (policies, roles, Pod Identity associations) will NOT be cleaned up."
     echo "  Proceeding with Kubernetes-only teardown..."
     AWS_ACCOUNT_ID=""
 }
+
+# IAM names are cluster- and region-scoped; without the cluster name they
+# cannot be derived, so IAM cleanup is skipped.
+CLEANUP_IAM=false
+if [[ "${SKIP_IAM}" == "true" ]]; then
+    echo "Skipping IAM cleanup (--skip-iam)."
+elif [[ -z "${AWS_ACCOUNT_ID}" ]]; then
+    :
+elif [[ -n "${EKS_CLUSTER_NAME:-}" ]]; then
+    resolve_iam_names "${EKS_CLUSTER_NAME}" "${AWS_REGION}"
+    CLEANUP_IAM=true
+else
+    echo "WARNING: EKS_CLUSTER_NAME not set — cluster-scoped IAM role and policy"
+    echo "  names cannot be derived. IAM resources will NOT be cleaned up."
+    echo "  To clean them up, rerun with --cluster-name <eks-cluster-name>"
+    echo "  (or export EKS_CLUSTER_NAME)."
+fi
 
 ###########################
 ## Uninstall Slurm ########
@@ -234,7 +277,9 @@ fi
 kubectl delete storageclass gp3 2>/dev/null || echo "  gp3 StorageClass not found."
 
 # Delete IAM role and policies
-if aws iam get-role --role-name "${EBS_CSI_IAM_ROLE_NAME}" &>/dev/null; then
+if [[ "${CLEANUP_IAM}" != "true" ]]; then
+    echo "  Skipping EBS CSI IAM cleanup."
+elif aws iam get-role --role-name "${EBS_CSI_IAM_ROLE_NAME}" &>/dev/null; then
     echo "  Detaching policies from ${EBS_CSI_IAM_ROLE_NAME}..."
     aws iam detach-role-policy \
         --role-name "${EBS_CSI_IAM_ROLE_NAME}" \
@@ -279,8 +324,8 @@ else
 fi
 
 # Delete IAM role and policy
-if [[ -z "${AWS_ACCOUNT_ID}" ]]; then
-    echo "  WARNING: Skipping LB Controller IAM cleanup — AWS_ACCOUNT_ID not available."
+if [[ "${CLEANUP_IAM}" != "true" ]]; then
+    echo "  Skipping LB Controller IAM cleanup."
 elif aws iam get-role --role-name "${LB_CONTROLLER_IAM_ROLE_NAME}" &>/dev/null; then
     echo "  Detaching policy from role ${LB_CONTROLLER_IAM_ROLE_NAME}..."
     LB_POLICY_ARN="arn:aws:iam::${AWS_ACCOUNT_ID}:policy/${LB_CONTROLLER_IAM_POLICY_NAME}"
@@ -292,7 +337,7 @@ elif aws iam get-role --role-name "${LB_CONTROLLER_IAM_ROLE_NAME}" &>/dev/null; 
         --role-name "${LB_CONTROLLER_IAM_ROLE_NAME}" 2>/dev/null || true
 fi
 
-if [[ -n "${AWS_ACCOUNT_ID}" ]]; then
+if [[ "${CLEANUP_IAM}" == "true" ]]; then
     LB_POLICY_ARN="arn:aws:iam::${AWS_ACCOUNT_ID}:policy/${LB_CONTROLLER_IAM_POLICY_NAME}"
     if aws iam get-policy --policy-arn "${LB_POLICY_ARN}" &>/dev/null; then
         echo "  Deleting IAM policy ${LB_CONTROLLER_IAM_POLICY_NAME}..."
@@ -403,7 +448,6 @@ fi
 echo ""
 echo "Cleaning up local generated files..."
 rm -f "${SCRIPT_DIR}/slurm-values.yaml"
-rm -f "${SCRIPT_DIR}/slurm-login-service-patch.yaml"
 rm -f "${SCRIPT_DIR}/lustre-pvc-slurm.yaml"
 rm -f "${SCRIPT_DIR}/env_vars.sh"
 echo "  Cleaned up."

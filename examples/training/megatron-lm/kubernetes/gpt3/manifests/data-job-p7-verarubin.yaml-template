@@ -1,0 +1,48 @@
+# Downloads the GPT-2 vocabulary and the OSCAR sample and tokenizes the sample for the
+# P7-VeraRubin TrainJob (trainjob-p7-verarubin.yaml-template). One Job does both steps and
+# writes /fsx/gpt2/my-gpt2_text_document.bin and .idx, the path the TrainJob reads.
+# It requests one GPU because Megatron-LM loads the CUDA libraries when it is imported.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: data-job-p7-verarubin
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      nodeSelector:
+        kubernetes.io/arch: arm64
+      containers:
+        - name: data-job
+          image: ${REPO_URI}
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -e
+              mkdir -p /fsx/gpt2
+              cd /fsx/gpt2
+              wget -nv -O oscar-1GB.jsonl.xz https://huggingface.co/bigscience/misc-test-data/resolve/7f1ce3907fea8dd3ddf85f16d7be57b8fb5ef4de/stas/oscar-1GB.jsonl.xz
+              wget -nv -O gpt2-vocab.json https://s3.amazonaws.com/models.huggingface.co/bert/gpt2-vocab.json
+              wget -nv -O gpt2-merges.txt https://s3.amazonaws.com/models.huggingface.co/bert/gpt2-merges.txt
+              xz -d -f oscar-1GB.jsonl.xz
+              python3 /workspace/Megatron-LM/tools/preprocess_data.py \
+                --input /fsx/gpt2/oscar-1GB.jsonl \
+                --output-prefix /fsx/gpt2/my-gpt2 \
+                --vocab-file /fsx/gpt2/gpt2-vocab.json \
+                --tokenizer-type GPT2BPETokenizer \
+                --merge-file /fsx/gpt2/gpt2-merges.txt \
+                --append-eod \
+                --workers 64
+              ls -alh /fsx/gpt2
+              echo "Data preprocessing completed."
+          resources:
+            limits:
+              nvidia.com/gpu: 1
+          volumeMounts:
+            - name: fsx-pv
+              mountPath: /fsx
+      volumes:
+        - name: fsx-pv
+          persistentVolumeClaim:
+            claimName: ${FSX_PVC_NAME}

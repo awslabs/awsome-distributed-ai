@@ -1,0 +1,28 @@
+            NCCL_PROTO not set                      NCCL_PROTO=Simple
+     size   time (us)  busbw (GB/s)  NCCL ran       time (us)  busbw (GB/s)  NCCL ran
+    1 MiB      1494.6          1.32  -                  511.7          3.84  -
+    2 MiB     14870.9          0.26  -                  879.6          4.47  -
+    4 MiB     27186.6          0.29  -                  930.5          8.45  -
+    8 MiB     56902.6          0.28  -                 1128.6         13.94  -
+   16 MiB      1036.9         30.34  -                 1035.6         30.38  -
+   32 MiB      1808.5         34.79  -                 1799.4         34.96  -
+   64 MiB      3334.8         37.73  -                 3328.4         37.80  -
+[aim347] NCCL_PROTO in the NCCL logs: not set on any rank (NCCL_PROTO not set); not set on any rank (NCCL_PROTO=Simple)
+[aim347] NCCL logs, with the algorithm and protocol of every collective on rank 0: nccl-protocols/20261103T133213Z/nccl-choice, nccl-protocols/20261103T133213Z/simple
+
+Bus bandwidth of all_reduce_perf by message size, GB/s (higher is better)
+    1 MiB  NCCL_PROTO not set  █▍                                                           1.32  -
+           NCCL_PROTO=Simple   ███▉                                                         3.84  -
+    2 MiB  NCCL_PROTO not set  ▎                                                            0.26  -
+           NCCL_PROTO=Simple   ████▌                                                        4.47  -
+    4 MiB  NCCL_PROTO not set  ▎                                                            0.29  -
+           NCCL_PROTO=Simple   ████████▌                                                    8.45  -
+    8 MiB  NCCL_PROTO not set  ▎                                                            0.28  -
+           NCCL_PROTO=Simple   ██████████████                                               13.94  -
+   16 MiB  NCCL_PROTO not set  ██████████████████████████████▍                              30.34  -
+           NCCL_PROTO=Simple   ██████████████████████████████▍                              30.38  -
+   32 MiB  NCCL_PROTO not set  ██████████████████████████████████▊                          34.79  -
+           NCCL_PROTO=Simple   ███████████████████████████████████                          34.96  -
+   64 MiB  NCCL_PROTO not set  █████████████████████████████████████▊                       37.73  -
+           NCCL_PROTO=Simple   █████████████████████████████████████▊                       37.80  -
+                               one cell = 1 GB/s

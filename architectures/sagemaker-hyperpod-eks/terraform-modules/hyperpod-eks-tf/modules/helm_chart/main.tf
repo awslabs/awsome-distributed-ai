@@ -2,48 +2,12 @@ data "aws_region" "current" {}
 
 locals {
   revision = var.rig_mode ? var.helm_repo_revision_rig : var.helm_repo_revision
-}
 
-resource "null_resource" "git_checkout" {
-  provisioner "local-exec" {
-    working_dir = "/tmp/helm-repo"
-    environment = {
-      HELM_REPO_REVISION = local.revision
-    }
-    command = <<-EOT
-      set -e
-      case "$HELM_REPO_REVISION" in
-        ""|-*) echo "Expected a Git revision, not an empty value or option" >&2; exit 1 ;;
-      esac
-      git reset --hard HEAD
-      git clean -fd
-      git checkout "$HELM_REPO_REVISION" --
-    EOT
-  }
-}
-
-resource "null_resource" "add_helm_repos" {
-  provisioner "local-exec" {
-    command = <<-EOT
-      helm repo add nvidia https://nvidia.github.io/k8s-device-plugin
-      helm repo add eks https://aws.github.io/eks-charts/
-      helm repo update
-    EOT
-  }
-}
-
-resource "helm_release" "hyperpod" {
-  name              = var.helm_release_name
-  chart             = "/tmp/helm-repo/${var.helm_repo_path}"
-  namespace         = var.namespace
-  dependency_update = true
-  wait              = false
-
-  values = fileexists("/tmp/helm-repo/${var.helm_repo_path}/regional-values/values-${data.aws_region.current.region}.yaml") ? [
+  release_values = fileexists("/tmp/helm-repo/${var.helm_repo_path}/regional-values/values-${data.aws_region.current.region}.yaml") ? [
     file("/tmp/helm-repo/${var.helm_repo_path}/regional-values/values-${data.aws_region.current.region}.yaml")
   ] : []
 
-  set = [
+  release_set = [
     {
       name  = "mlflow.enabled"
       value = var.enable_mlflow
@@ -85,6 +49,10 @@ resource "helm_release" "hyperpod" {
       value = data.aws_region.current.region
     },
     {
+      name  = "hyperpod-kubernetes-resource-monitor.region",
+      value = data.aws_region.current.region
+    },
+    {
       name  = "deep-health-check.enabled"
       value = var.enable_deep_health_check
     },
@@ -101,9 +69,94 @@ resource "helm_release" "hyperpod" {
       value = "false"
     }
   ]
+
+  # git_cleanup returns the clone to main and removes the fetched NVIDIA chart, so prepare the
+  # clone before every install or upgrade of the release, not only when the revision changes.
+  release_inputs = sha1(jsonencode([
+    var.helm_release_name,
+    var.namespace,
+    local.revision,
+    var.helm_repo_path,
+    local.release_values,
+    local.release_set
+  ]))
+}
+
+resource "null_resource" "git_checkout" {
+  triggers = {
+    release = local.release_inputs
+  }
+
+  provisioner "local-exec" {
+    working_dir = "/tmp/helm-repo"
+    environment = {
+      HELM_REPO_REVISION = local.revision
+    }
+    command = <<-EOT
+      set -e
+      case "$HELM_REPO_REVISION" in
+        ""|-*) echo "Expected a Git revision, not an empty value or option" >&2; exit 1 ;;
+      esac
+      git reset --hard HEAD
+      git clean -fd
+      git checkout "$HELM_REPO_REVISION" --
+    EOT
+  }
+}
+
+# The gpu-operator subchart is a wrapper whose NVIDIA chart dependency is not vendored in the
+# repo. dependency_update on the helm_release only resolves the top-level chart, so fetch the
+# nested dependency first (mirrors the HyperPod CloudFormation Helm custom resource).
+resource "null_resource" "gpu_operator_dependency_update" {
+  count = var.enable_gpu_operator ? 1 : 0
+
+  triggers = {
+    release = local.release_inputs
+  }
+
+  provisioner "local-exec" {
+    command = <<-EOT
+      set -e
+      GPU_OPERATOR_PATH=/tmp/helm-repo/${var.helm_repo_path}/charts/gpu-operator
+      if [ -d "$GPU_OPERATOR_PATH" ]; then
+        helm dependency update "$GPU_OPERATOR_PATH"
+      else
+        echo "Warning: the chart at revision ${local.revision} has no GPU Operator ($GPU_OPERATOR_PATH not found)."
+        echo "Warning: enable_gpu_operator = true has no effect at this revision, and the standalone NVIDIA device plugin stays disabled."
+      fi
+    EOT
+  }
+
   depends_on = [
     null_resource.add_helm_repos,
     null_resource.git_checkout
+  ]
+}
+
+resource "null_resource" "add_helm_repos" {
+  provisioner "local-exec" {
+    command = <<-EOT
+      helm repo add nvidia https://nvidia.github.io/k8s-device-plugin
+      helm repo add eks https://aws.github.io/eks-charts/
+      helm repo update
+    EOT
+  }
+}
+
+resource "helm_release" "hyperpod" {
+  name              = var.helm_release_name
+  chart             = "/tmp/helm-repo/${var.helm_repo_path}"
+  namespace         = var.namespace
+  dependency_update = true
+  wait              = false
+
+  values = local.release_values
+  set    = local.release_set
+
+  depends_on = [
+    null_resource.add_helm_repos,
+    null_resource.git_checkout,
+    null_resource.gpu_operator_dependency_update
   ]
 }
 

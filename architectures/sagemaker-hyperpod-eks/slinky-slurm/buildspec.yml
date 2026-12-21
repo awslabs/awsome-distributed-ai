@@ -8,7 +8,7 @@ version: 0.2
 #   AWS_ACCOUNT_ID    - AWS account ID
 #   AWS_DEFAULT_REGION - AWS region for ECR push
 #   REPO_NAME         - ECR repository name (default: dlc-slurmd)
-#   IMAGE_TAG         - Image tag (default: 25.11.1-ubuntu24.04)
+#   IMAGE_TAG         - Image tag (default: 26.05.6-ubuntu24.04)
 
 env:
   exported-variables:

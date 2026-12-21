@@ -45,8 +45,9 @@ load 'helpers/setup'
     # fail before reaching any kubectl/helm calls because the values file
     # doesn't exist.
     local temp_project="${TEST_TEMP_DIR}/project"
-    mkdir -p "${temp_project}"
+    mkdir -p "${temp_project}/lib"
     cp "${PROJECT_DIR}/install.sh" "${temp_project}/"
+    cp "${PROJECT_DIR}/lib/deploy_helpers.sh" "${temp_project}/lib/"
 
     run bash "${temp_project}/install.sh" --skip-setup
     assert_failure
@@ -91,22 +92,26 @@ load 'helpers/setup'
     assert_output --partial '1.11.0'
 }
 
-@test "install.sh: defines LB_CONTROLLER_IAM_ROLE_NAME" {
-    run grep 'LB_CONTROLLER_IAM_ROLE_NAME=' "${PROJECT_DIR}/install.sh"
+@test "install.sh: defines SLURM_OPERATOR_VERSION 1.3.0" {
+    run grep '^SLURM_OPERATOR_VERSION=' "${PROJECT_DIR}/install.sh"
     assert_success
-    assert_output --partial 'AmazonEKS_LB_Controller_Role_slinky'
+    assert_output 'SLURM_OPERATOR_VERSION="1.3.0"'
 }
 
-@test "install.sh: defines LB_CONTROLLER_IAM_POLICY_NAME" {
-    run grep 'LB_CONTROLLER_IAM_POLICY_NAME=' "${PROJECT_DIR}/install.sh"
+@test "install.sh: defines SLURM_CHART_VERSION 1.3.0" {
+    run grep '^SLURM_CHART_VERSION=' "${PROJECT_DIR}/install.sh"
     assert_success
-    assert_output --partial 'AWSLoadBalancerControllerIAMPolicy_slinky'
+    assert_output 'SLURM_CHART_VERSION="1.3.0"'
 }
 
-@test "install.sh: defines EBS_CSI_IAM_ROLE_NAME" {
-    run grep 'EBS_CSI_IAM_ROLE_NAME=' "${PROJECT_DIR}/install.sh"
+@test "install.sh: does not hardcode account-global IAM names" {
+    run grep -E '^(LB_CONTROLLER_IAM_ROLE_NAME|LB_CONTROLLER_IAM_POLICY_NAME|EBS_CSI_IAM_ROLE_NAME)=' "${PROJECT_DIR}/install.sh"
+    assert_failure
+}
+
+@test "install.sh: derives IAM names from EKS_CLUSTER_NAME and AWS_REGION" {
+    run grep 'resolve_iam_names "${EKS_CLUSTER_NAME}" "${AWS_REGION}"' "${PROJECT_DIR}/install.sh"
     assert_success
-    assert_output --partial 'AmazonEKS_EBS_CSI_DriverRole_slinky'
 }
 
 @test "install.sh: defines EBS_CSI_INLINE_POLICY_NAME" {
@@ -360,4 +365,40 @@ load 'helpers/setup'
         fi
     done < "${PROJECT_DIR}/install.sh"
     fail "Expected attach-role-policy in EBS CSI IAM role 'already exists' branch"
+}
+
+###########################
+## executable bits ########
+###########################
+
+@test "entrypoint scripts are committed as executable" {
+    git -C "${PROJECT_DIR}" rev-parse --is-inside-work-tree &>/dev/null \
+        || skip "not a git checkout"
+    for script in deploy.sh install.sh setup.sh destroy.sh; do
+        run git -C "${PROJECT_DIR}" ls-files -s "${script}"
+        assert_success
+        assert_output --regexp "^100755 "
+    done
+}
+
+@test "install.sh: looks up the login NLB by service name, not a pre-1.2 label" {
+    # Chart v1.2.0+ labels the login Service app.kubernetes.io/instance=slurm-login-<name>,
+    # so the old instance=slurm selector never matched and the hostname was never printed.
+    run grep 'app.kubernetes.io/instance=slurm,' "${PROJECT_DIR}/install.sh"
+    assert_failure
+    run grep 'kubectl get service slurm-login-slinky -n slurm' "${PROJECT_DIR}/install.sh"
+    assert_success
+}
+
+@test "install.sh: does not patch the login Service after the chart creates it" {
+    # Patching NLB annotations in afterwards replaced the first NLB and left the
+    # operator failing on the webhook-set spec.loadBalancerClass.
+    run grep -E 'kubectl patch service|slurm-login-service-patch' "${PROJECT_DIR}/install.sh"
+    assert_failure
+}
+
+@test "install.sh: only deletes a NodeSet CRD that lacks v1beta1" {
+    run grep -A6 'kubectl get crd nodesets.slinky.slurm.net &>/dev/null' "${PROJECT_DIR}/install.sh"
+    assert_success
+    assert_output --partial 'v1beta1'
 }
