@@ -1,0 +1,212 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# sgl-router v0.1.0 in front of the engines of engine.yaml, for either layout.
+# The router finds the engines through Kubernetes service discovery: it
+# watches EndpointSlices in its namespace and adds every ready endpoint whose
+# slice labels (copied from the engine Services) match its selectors. The
+# selectors are the only arguments that differ by layout, and 3.deploy.sh
+# writes them in place of ${TPL_ROUTER_LAYOUT_ARGS}: --selector for agg, or
+# --prefill-selector and --decode-selector for pd, which is what puts the
+# router in PD mode (there is no separate flag), and the routing policies. In PD mode the prefill bootstrap port is read from each
+# prefill engine's /server_info.
+#
+# The router runs on a GPU node next to the engines for one reason: it reads
+# the tokenizer from the same staged model directory, so a private checkpoint
+# never needs a Hugging Face download. It requests no GPU and no EFA device.
+---
+# Entry point: clients talk to ergo-b200-router:30080. The measurement Job
+# (measure/aiperf-job.yaml) takes this URL as its only router-specific
+# value.
+apiVersion: v1
+kind: Service
+metadata:
+  name: ergo-b200-router
+  labels:
+    app: ergo-b200-router
+spec:
+  selector:
+    app: ergo-b200-router
+  ports:
+  - name: http
+    port: 30080
+    targetPort: 30080
+  type: ClusterIP
+---
+# Discovery reads EndpointSlices; the router also resolves Services and pods
+# for the worker metadata. Read-only, namespace-scoped.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ergo-b200-router
+  labels:
+    app: ergo-b200-router
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ergo-b200-router
+  labels:
+    app: ergo-b200-router
+rules:
+- apiGroups: ["discovery.k8s.io"]
+  resources: ["endpointslices"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: [""]
+  resources: ["services", "pods"]
+  verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ergo-b200-router
+  labels:
+    app: ergo-b200-router
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ergo-b200-router
+subjects:
+- kind: ServiceAccount
+  name: ergo-b200-router
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ergo-b200-router
+  labels:
+    app: ergo-b200-router
+spec:
+  replicas: 1
+  # Ready only once engines have registered, which can take as long as their
+  # cold start (engine.yaml).
+  progressDeadlineSeconds: 4200
+  selector:
+    matchLabels:
+      app: ergo-b200-router
+  template:
+    metadata:
+      labels:
+        app: ergo-b200-router
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "30080"
+        prometheus.io/path: "/metrics"
+    spec:
+      serviceAccountName: ergo-b200-router
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: node.kubernetes.io/instance-type
+                operator: In
+                values:
+                - ${TPL_INSTANCE_TYPE}
+                - ml.${TPL_INSTANCE_TYPE}
+              ${TPL_NODE_NAME_EXPR}
+      # The router holds no GPU, so it can run on any node of the layout that
+      # has the weights staged; the tokenizer it reads is part of them. On a
+      # node that stops responding it is evicted after 30 s rather than the
+      # default 300 s and starts again on another such node.
+      tolerations: ${TPL_ROUTER_TOLERATIONS}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+      # Same marker as the engines: a router rescheduled onto a node whose
+      # stager has not finished waits instead of failing on a missing file.
+      initContainers:
+      - name: wait-for-weights
+        image: ${TPL_ENGINE_IMAGE}
+        imagePullPolicy: IfNotPresent
+        command: ["/bin/sh", "-c"]
+        args:
+        - until [ -f "/models/${TPL_MODEL_NAME}/.staged" ]; do echo "waiting for /models/${TPL_MODEL_NAME}/.staged"; sleep 30; done
+        env:
+        - name: NVIDIA_VISIBLE_DEVICES
+          value: void
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          seccompProfile:
+            type: RuntimeDefault
+          capabilities:
+            drop: ["ALL"]
+        resources:
+          requests:
+            cpu: 100m
+            memory: 64Mi
+          limits:
+            memory: 64Mi
+        volumeMounts:
+        - name: models
+          mountPath: /models
+          readOnly: true
+      containers:
+      - name: router
+        image: ${TPL_ROUTER_IMAGE}
+        imagePullPolicy: IfNotPresent
+        terminationMessagePolicy: FallbackToLogsOnError
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          seccompProfile:
+            type: RuntimeDefault
+          capabilities:
+            drop: ["ALL"]
+        env:
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        command: ["sgl-router"]
+        args:
+        - --host
+        - "0.0.0.0"
+        - --port
+        - "30080"
+        # The OpenAI `model` value this router serves; must equal the engines'
+        # --served-model-name.
+        - --model-id
+        - "${TPL_SERVED_MODEL_NAME}"
+        - --tokenizer-path
+        - /models/${TPL_MODEL_NAME}/tokenizer.json
+        - --service-discovery
+        - --service-discovery-namespace
+        - $(POD_NAMESPACE)
+        ${TPL_ROUTER_LAYOUT_ARGS}
+        ports:
+        - containerPort: 30080
+          name: http
+        resources:
+          requests:
+            cpu: "2"
+            memory: 4Gi
+          # No CPU limit: throttling the router delays every request.
+          limits:
+            memory: 8Gi
+        volumeMounts:
+        - name: models
+          mountPath: /models
+          readOnly: true
+        # /healthz is the router process itself; /readyz turns green only once
+        # discovery is running and workers are registered.
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: 30080
+          initialDelaySeconds: 10
+          periodSeconds: 30
+          failureThreshold: 5
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: 30080
+          initialDelaySeconds: 10
+          periodSeconds: 10
+      volumes:
+      - name: models
+        hostPath:
+          path: ${TPL_NVME_HOST_PATH}/models
+          type: Directory

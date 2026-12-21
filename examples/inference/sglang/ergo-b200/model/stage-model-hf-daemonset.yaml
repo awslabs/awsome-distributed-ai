@@ -1,0 +1,170 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# Weight stager: downloads one pinned revision of a Hugging Face model repository
+# to every matching node's local NVMe, so the serving pods read the weights from
+# fast local disk.
+#
+# The model lands as a plain directory at <nvme>/models/${MODEL_NAME}, which the
+# engines, the router and the measurement Job mount at /models. The `.staged`
+# marker holds `<repo>@<revision>` and is written only after every file of that
+# revision is on disk with the size the Hub lists. A node whose marker names the
+# same repository and revision is skipped; a node whose marker names another one
+# has the directory removed and downloaded again; a node with files but no marker
+# (a pod restarted mid-download) resumes. The pod is Ready only once the marker is
+# written, so `kubectl rollout status daemonset/model-stager-<name>` waits for the
+# download on every node.
+#
+# Rendered and applied by ../2.stage-model.sh, which fills every variable below
+# and creates the ConfigMap with the hash-locked requirements.txt.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: model-stager-${MODEL_STAGER_SUFFIX}
+  labels:
+    app: model-stager
+spec:
+  selector:
+    matchLabels:
+      app: model-stager
+      model: ${MODEL_STAGER_SUFFIX}
+  template:
+    metadata:
+      labels:
+        app: model-stager
+        model: ${MODEL_STAGER_SUFFIX}
+    spec:
+      # The Hub repository is public; the pod talks to no Kubernetes or AWS API.
+      automountServiceAccountToken: false
+      # Either spelling of the instance type (HyperPod's ml. prefix or not).
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: node.kubernetes.io/instance-type
+                operator: In
+                values:
+                - ${INSTANCE_TYPE}
+                - ${INSTANCE_TYPE_ALT}
+              ${NODE_NAME_EXPR}
+      # Default: the nvidia.com/gpu NoSchedule taint (../2.stage-model.sh, TOLERATIONS).
+      tolerations: ${TOLERATIONS}
+      containers:
+        - name: stage
+          image: python:3.12.12-slim-bookworm@sha256:593bd06efe90efa80dc4eee3948be7c0fde4134606dd40d8dd8dbcade98e669c
+          # Root only because the host directory is root-owned; no capability is
+          # needed for that, so all are dropped. pip installs into the scratch
+          # volume, so the image's filesystem stays read-only.
+          securityContext:
+            runAsUser: 0
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              dst=/nvme/models/$MODEL_NAME
+              want="$MODEL_REPO@$MODEL_REVISION"
+              staged=$(cat "$dst/.staged" 2>/dev/null || true)
+              if [ "$staged" = "$want" ]; then
+                echo "Already staged: $dst ($want)"
+              else
+                if [ -n "$staged" ]; then
+                  echo "Replacing $dst: it holds $staged, this stager wants $want"
+                  rm -rf "$dst"
+                fi
+                pip install --quiet --no-cache-dir --disable-pip-version-check --root-user-action=ignore \
+                  --require-hashes --only-binary=:all: --target /scratch/py -r /config/requirements.txt
+                mkdir -p "$dst"
+                DST="$dst" PYTHONPATH=/scratch/py python3 - <<'PY'
+              import os, shutil, sys, time
+              from huggingface_hub import HfApi, snapshot_download
+              repo, rev, dst = os.environ["MODEL_REPO"], os.environ["MODEL_REVISION"], os.environ["DST"]
+              info = HfApi().model_info(repo, revision=rev, files_metadata=True)
+              sizes = {s.rfilename: s.size for s in info.siblings}
+              def size_on_disk(name):
+                  path = os.path.join(dst, name)
+                  return os.path.getsize(path) if os.path.isfile(path) else 0
+              need = sum(sizes.values()) - sum(min(size_on_disk(n), s) for n, s in sizes.items())
+              free = shutil.disk_usage("/nvme").free
+              # A node without its instance store assembled looks like this: the
+              # path is on the small root volume.
+              if free <= need:
+                  sys.exit("Staging FAILED: %s has %d GiB free, %s needs %d GiB more; is the instance-store NVMe mounted there?"
+                           % (os.environ["NVME_HOST_PATH"], free >> 30, repo, need >> 30))
+              start = time.time()
+              snapshot_download(repo_id=repo, revision=rev, local_dir=dst, max_workers=16)
+              # Fail closed: a partial download must never get the marker.
+              wrong = [n for n, s in sizes.items() if size_on_disk(n) != s]
+              if wrong:
+                  sys.exit("Staging FAILED: %d of %d files missing or of the wrong size, first %s" % (len(wrong), len(sizes), wrong[0]))
+              print("Staged %d files, %d GiB, in %d s" % (len(sizes), sum(sizes.values()) >> 30, time.time() - start))
+              PY
+                # The engines and the measurement Job read the files as uid 1000.
+                chmod -R a+rX "$dst"
+                echo "$want" > "$dst/.staged"
+              fi
+              echo "Staging complete!"
+              exec sleep infinity
+          env:
+            - name: MODEL_REPO
+              value: "${MODEL_REPO}"
+            - name: MODEL_REVISION
+              value: "${MODEL_REVISION}"
+            - name: MODEL_NAME
+              value: "${MODEL_NAME}"
+            - name: NVME_HOST_PATH
+              value: "${NVME_HOST_PATH}"
+            - name: HOME
+              value: /scratch
+            - name: TMPDIR
+              value: /scratch
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+            - name: HF_HUB_DISABLE_TELEMETRY
+              value: "1"
+            - name: HF_HUB_DISABLE_PROGRESS_BARS
+              value: "1"
+            # hf_xet's chunk cache would grow in HOME; the files go straight to the NVMe.
+            - name: HF_XET_CHUNK_CACHE_SIZE_BYTES
+              value: "0"
+          readinessProbe:
+            exec:
+              command: ["/bin/sh", "-c", "[ \"$(cat /nvme/models/${MODEL_NAME}/.staged)\" = \"${MODEL_REPO}@${MODEL_REVISION}\" ]"]
+            periodSeconds: 10
+          volumeMounts:
+            - name: nvme
+              mountPath: /nvme
+            - name: scratch
+              mountPath: /scratch
+            - name: config
+              mountPath: /config
+              readOnly: true
+          resources:
+            requests:
+              cpu: "4"
+              memory: 8Gi
+            limits:
+              cpu: "32"
+              memory: 16Gi
+      volumes:
+        - name: scratch
+          emptyDir:
+            sizeLimit: 2Gi
+        - name: config
+          configMap:
+            name: model-stager-${MODEL_STAGER_SUFFIX}
+        # Must be the same path the serving manifests mount (their
+        # NVME_HOST_PATH): /opt/dlami/nvme on HyperPod, /mnt/k8s-disks/0 on
+        # self-managed EKS once the instance store is assembled. The path has
+        # to exist already, so a node whose instance store was never mounted
+        # fails here instead of filling its root volume.
+        - name: nvme
+          hostPath:
+            path: ${NVME_HOST_PATH}
+            type: Directory

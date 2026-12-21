@@ -1,0 +1,412 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# Amazon Ergo on p6-b200.48xlarge nodes: one engine role (agg, prefill or decode)
+# as a Deployment of REPLICAS identical engines, plus the Service the router
+# discovers them through. 3.deploy.sh renders this file once per role of the chosen
+# layout; nothing here is specific to a node count.
+#
+#   ROLE=agg      chunked-prefill engines, each serving whole requests
+#   ROLE=prefill  PD prefill engines; their KV cache leaves over NIXL LIBFABRIC (EFA)
+#   ROLE=decode   PD decode engines; the prefill engine writes the KV cache into them
+#
+# Placeholders are ${TPL_*} and are filled by 3.deploy.sh, which does not
+# interpret the SGLang tunables (KV_CACHE_DTYPE, MOE_A2A_BACKEND,
+# MEM_FRACTION_STATIC, CHUNKED_PREFILL_SIZE, DECODE_MAX_RUNNING_REQUESTS):
+# their defaults, validation and derivations live in the container env below
+# and in the entrypoint script (`sglang` container, command/args), which
+# prints and execs the full `sglang serve` command line.
+#
+# Every engine is an ordinary pod that sees only its own GPUs and EFA devices: no
+# hostIPC, hostPID or privileged mode. The KV transfer between prefill and decode
+# is RDMA from GPU memory through EFA.
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ergo-b200-${TPL_ROLE}
+  labels:
+    app: ergo-b200
+    component: ${TPL_ROLE}          # matched by the router's selectors (router-agg.yaml, router-pd.yaml)
+spec:
+  selector:
+    app: ergo-b200
+    component: ${TPL_ROLE}
+  # One port only: the router dials the first port of the EndpointSlice, whose
+  # port order is not the Service's. The KV bootstrap port needs no Service; the
+  # router reads it from prefill's /server_info and decode dials the pod IP.
+  ports:
+  - name: http
+    port: 30000
+    targetPort: 30000
+  type: ClusterIP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ergo-b200-${TPL_ROLE}
+  labels:
+    app: ergo-b200
+    component: ${TPL_ROLE}
+    # 3.deploy.sh replaces, rather than rolls, a Deployment whose TP_SIZE changes.
+    tp-size: "${TPL_TP_SIZE}"
+spec:
+  replicas: ${TPL_REPLICAS}
+  # Image pull plus a cold start (weights from NVMe, then CUDA-graph capture)
+  # runs past the default 600 s; this covers the startup probe's hour and more.
+  progressDeadlineSeconds: 4200
+  # Do not require spare GPUs and EFA devices during a rollout.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: ergo-b200
+      component: ${TPL_ROLE}
+  template:
+    metadata:
+      labels:
+        app: ergo-b200
+        component: ${TPL_ROLE}
+        sglang-metrics: "true"
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "30000"
+        prometheus.io/path: "/metrics"
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: node.kubernetes.io/instance-type
+                operator: In
+                values:
+                - ${TPL_INSTANCE_TYPE}
+                - ml.${TPL_INSTANCE_TYPE}
+              ${TPL_NODE_NAME_EXPR}
+      # Engines of one role spread over the nodes one at a time, so at
+      # TP_SIZE=4 no node holds two engines of a role while another node it may
+      # use holds none; the second constraint prefers, without requiring, the
+      # same for all engines together. Kubernetes allows one DoNotSchedule
+      # constraint per topology key. Nodes the pod's affinity or tolerations
+      # exclude are not counted; nodes it may use but that are full are, so on a
+      # shared cluster set NODE_NAMES to the nodes this layout owns.
+      topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: DoNotSchedule
+        nodeAffinityPolicy: Honor
+        nodeTaintsPolicy: Honor
+        labelSelector:
+          matchLabels:
+            app: ergo-b200
+            component: ${TPL_ROLE}
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: ScheduleAnyway
+        nodeAffinityPolicy: Honor
+        nodeTaintsPolicy: Honor
+        labelSelector:
+          matchLabels:
+            app: ergo-b200
+      tolerations: ${TPL_TOLERATIONS}
+      # The engines never call the Kubernetes API.
+      automountServiceAccountToken: false
+      # The image's ubuntu user (uid 1000). The GPU and EFA device nodes the
+      # device plugins pass in are world-readable and writable, and the pinned
+      # memory GPUDirect RDMA needs comes from the container runtime's memlock
+      # limit, which was unlimited on the validated nodes (README, Notes), so
+      # no capability is added.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+      # Wait for the weight stager's marker, which it writes only after the copy
+      # matched the S3 object count, so an engine never loads a partial copy.
+      initContainers:
+      - name: wait-for-weights
+        image: ${TPL_ENGINE_IMAGE}
+        imagePullPolicy: IfNotPresent
+        command: ["/bin/sh", "-c"]
+        args:
+        - until [ -f "/models/${TPL_MODEL_NAME}/.staged" ]; do echo "waiting for /models/${TPL_MODEL_NAME}/.staged"; sleep 30; done
+        env:
+        # This container holds no GPU; keep the NVIDIA runtime from exposing any.
+        - name: NVIDIA_VISIBLE_DEVICES
+          value: void
+        securityContext:
+          allowPrivilegeEscalation: false
+          seccompProfile:
+            type: RuntimeDefault
+          capabilities:
+            drop: ["ALL"]
+        volumeMounts:
+        - name: models
+          mountPath: /models
+          readOnly: true
+      containers:
+      - name: sglang
+        image: ${TPL_ENGINE_IMAGE}
+        imagePullPolicy: IfNotPresent
+        terminationMessagePolicy: FallbackToLogsOnError
+        securityContext:
+          allowPrivilegeEscalation: false
+          seccompProfile:
+            type: RuntimeDefault
+          capabilities:
+            drop: ["ALL"]
+        env:
+        - name: ROLE
+          value: "${TPL_ROLE}"
+        - name: MODEL_NAME
+          value: "${TPL_MODEL_NAME}"
+        - name: SERVED_MODEL_NAME
+          value: "${TPL_SERVED_MODEL_NAME}"
+        - name: TP_SIZE
+          value: "${TPL_TP_SIZE}"
+        # Engine tunables: 3.deploy.sh passes these through, checking only that a value cannot break the YAML (the
+        # README's Settings table has their defaults); this container's own
+        # entrypoint script below validates and derives from them.
+        - name: KV_CACHE_DTYPE
+          value: "${TPL_KV_CACHE_DTYPE}"
+        - name: MOE_A2A_BACKEND
+          value: "${TPL_MOE_A2A_BACKEND}"
+        - name: MEM_FRACTION_STATIC
+          value: "${TPL_MEM_FRACTION_STATIC}"
+        - name: CHUNKED_PREFILL_SIZE
+          value: "${TPL_CHUNKED_PREFILL_SIZE}"
+        - name: DECODE_MAX_RUNNING_REQUESTS
+          value: "${TPL_DECODE_MAX_RUNNING_REQUESTS}"
+        # Empty unless 3.deploy.sh ran with TRACE=on: the OTLP gRPC
+        # endpoint (host:port) this engine exports its spans to.
+        - name: TRACE_ENDPOINT
+          value: "${TPL_TRACE_ENDPOINT}"
+        # The image's caches (Triton, FlashInfer, Hugging Face) go under HOME.
+        - name: HOME
+          value: /tmp
+        # The address prefill advertises to decode for the KV bootstrap.
+        - name: SGLANG_HOST_IP
+          valueFrom:
+            fieldRef:
+              fieldPath: status.podIP
+        # GIN type 2, aws-ofi-nccl's CPU proxy; README, Notes, says why not 5.
+        - name: NCCL_GIN_TYPE
+          value: "2"
+        # NIXL's LIBFABRIC backend is the one that speaks EFA.
+        - name: SGLANG_DISAGGREGATION_NIXL_BACKEND
+          value: LIBFABRIC
+        - name: FI_PROVIDER
+          value: efa
+        - name: FI_EFA_USE_DEVICE_RDMA
+          value: "1"
+        # Each pod sees only its own GPUs, so libfabric's shm / CUDA IPC shortcut
+        # cannot open a same-node peer's buffers; with it on, a same-node KV
+        # transfer would not touch the EFA device at all.
+        - name: FI_EFA_ENABLE_SHM_TRANSFER
+          value: "0"
+        - name: FI_LOG_LEVEL
+          value: warn
+        - name: FI_LOG_PROV
+          value: efa
+        - name: NIXL_LOG_LEVEL
+          value: INFO
+        - name: NCCL_DEBUG
+          value: INFO
+        - name: NCCL_SOCKET_IFNAME
+          value: ^lo
+        # Everything SGLang-specific: defaults, validation and derivations for
+        # the tunables above, then the full `sglang serve` command line.
+        # die's message becomes this pod's termination message
+        # (terminationMessagePolicy above), so an invalid tunable shows up
+        # there instead of only in the log.
+        command: ["/bin/bash", "-c"]
+        args:
+        - |
+          set -euo pipefail
+          die() { echo "$*" >&2; exit 1; }
+          is_count() { [[ "$1" =~ ^[1-9][0-9]*$ ]]; }
+          [ -n "$KV_CACHE_DTYPE" ] || die "KV_CACHE_DTYPE is not set"
+          MOE_A2A_BACKEND=${MOE_A2A_BACKEND:-none}
+          case "$MOE_A2A_BACKEND" in none|deepep_v2) ;; *) die "MOE_A2A_BACKEND must be none or deepep_v2";; esac
+          # By default (MEM_FRACTION_STATIC unset or auto) SGLang sizes each
+          # engine's KV pool after it has captured its CUDA graphs and warmed
+          # up its kernels, from the memory actually left over
+          # (SGLANG_ENABLE_POST_CAPTURE_KV_SIZING=1), instead of estimating up
+          # front how much those will need. Where SGLang does not support
+          # that -- agg and prefill with the none backend, which run without a
+          # prefill CUDA graph -- it falls back to its up-front estimate,
+          # which holds for those roles. A fraction pins --mem-fraction-static
+          # on every engine and turns post-capture sizing off.
+          MEM_FRACTION_STATIC=${MEM_FRACTION_STATIC:-auto}
+          [ "$MEM_FRACTION_STATIC" = auto ] && MEM_FRACTION_STATIC=""
+          [ -z "$MEM_FRACTION_STATIC" ] || [[ "$MEM_FRACTION_STATIC" =~ ^0\.[0-9]*[1-9][0-9]*$ ]] \
+              || die "MEM_FRACTION_STATIC must be auto or a fraction above 0 and below 1"
+          # Set only where it takes effect: decode, and agg or prefill with a
+          # prefill CUDA graph (deepep_v2).
+          post_capture=0
+          if [ -z "$MEM_FRACTION_STATIC" ] && { [ "$ROLE" = decode ] || [ "$MOE_A2A_BACKEND" = deepep_v2 ]; }; then
+              export SGLANG_ENABLE_POST_CAPTURE_KV_SIZING=1
+              post_capture=1
+          fi
+          # Decode runs a batch through a captured CUDA graph only up to the
+          # largest graph batch size. When it admits more requests than that,
+          # post-capture sizing keeps activation memory aside for the excess
+          # and the KV pool shrinks, so decode's request limit and its
+          # largest graph batch are set from this one value.
+          DECODE_MAX_RUNNING_REQUESTS=${DECODE_MAX_RUNNING_REQUESTS:-512}
+          is_count "$DECODE_MAX_RUNNING_REQUESTS" || die "DECODE_MAX_RUNNING_REQUESTS must be a positive integer"
+          if [ "$MOE_A2A_BACKEND" = deepep_v2 ]; then
+              if [ "$TP_SIZE" = 8 ]; then CHUNKED_PREFILL_SIZE=${CHUNKED_PREFILL_SIZE:-8192}; else CHUNKED_PREFILL_SIZE=${CHUNKED_PREFILL_SIZE:-4096}; fi
+          else
+              CHUNKED_PREFILL_SIZE=${CHUNKED_PREFILL_SIZE:-auto}
+          fi
+          [ "$CHUNKED_PREFILL_SIZE" = auto ] && CHUNKED_PREFILL_SIZE=""
+          [ -z "$CHUNKED_PREFILL_SIZE" ] || is_count "$CHUNKED_PREFILL_SIZE" \
+              || die "CHUNKED_PREFILL_SIZE must be auto or a positive integer"
+          # DeepEP v2's per-rank dispatch buffer must hold one prefill chunk
+          # split over the EP group, rounded up; SGLang refuses to start below
+          # that. Decode runs batches rather than chunks, so the buffer never
+          # drops below 1024 tokens per rank, the size decode was checked
+          # with. The buffer is sized from the chunk, so deepep_v2 needs an
+          # explicit one.
+          if [ "$MOE_A2A_BACKEND" = deepep_v2 ]; then
+              [ -n "$CHUNKED_PREFILL_SIZE" ] || die "MOE_A2A_BACKEND=deepep_v2 needs CHUNKED_PREFILL_SIZE other than auto"
+              dispatch=$(( (CHUNKED_PREFILL_SIZE + TP_SIZE - 1) / TP_SIZE ))
+              [ "$dispatch" -ge 1024 ] || dispatch=1024
+              export SGLANG_DEEPEP_V2_NUM_MAX_DISPATCH_TOKENS_PER_RANK="$dispatch"
+          fi
+          args=(
+            --model-path "/models/$MODEL_NAME" --served-model-name "$SERVED_MODEL_NAME"
+            --tp-size "$TP_SIZE" --ep-size "$TP_SIZE" --moe-a2a-backend "$MOE_A2A_BACKEND"
+            # The shared expert is split across the TP group instead of
+            # copied to every GPU; without it TP_SIZE=4 leaves no room for
+            # the KV pool.
+            --enable-shared-experts-attn-tp
+            --kv-cache-dtype "$KV_CACHE_DTYPE"
+            --enable-metrics --log-requests --log-requests-level 0
+            --host 0.0.0.0 --port 30000
+          )
+          if [ -n "$MEM_FRACTION_STATIC" ]; then
+            args+=(--mem-fraction-static "$MEM_FRACTION_STATIC")
+          elif [ "$MOE_A2A_BACKEND" = deepep_v2 ] && [ "$ROLE" != decode ]; then
+            # SGLang leaves pre_model_load_memory * (1 - fraction) free after
+            # the KV pool for what the prefill CUDA graph capture and warmup
+            # do not allocate (about 176.55 GB on the validated nodes); left
+            # to its own ~0.986 choice an agg or prefill engine here ran out
+            # of memory under sustained load, in memory its graph runner and
+            # Triton kernels allocate outside the captured pools.
+            args+=(--mem-fraction-static 0.95)
+          fi
+          if [ "$post_capture" = 1 ] && [ "$ROLE" = decode ]; then
+            # After capture SGLang keeps outside the KV pool the larger of
+            # 1536 + 128 * TP_SIZE MiB and a sampler peak it measures as zero
+            # for this model, as a share of the memory free before the weights
+            # load. Sampling runs outside the CUDA graph and holds tensors of
+            # requests by vocabulary: 12 bytes per entry for Gumbel-max, 24 for
+            # a request with a seed, the most of any sampling path (3 GiB for
+            # 512 requests). The fraction keeps both; one more thousandth
+            # covers the share being of less than the whole GPU.
+            vocab=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["vocab_size"])' "/models/$MODEL_NAME/config.json") \
+                || die "cannot read vocab_size from /models/$MODEL_NAME/config.json"
+            is_count "$vocab" || die "vocab_size in /models/$MODEL_NAME/config.json is not a positive integer"
+            gpu_mib=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits -i 0) \
+                || die "cannot read the GPU memory size from nvidia-smi"
+            is_count "$gpu_mib" || die "nvidia-smi did not report the GPU memory size"
+            reserve_mib=$(( 1536 + 128 * TP_SIZE + (24 * DECODE_MAX_RUNNING_REQUESTS * vocab + 1048575) / 1048576 ))
+            permille=$(( (gpu_mib - reserve_mib) * 1000 / gpu_mib - 1 ))
+            [ "$permille" -ge 1 ] && [ "$permille" -le 999 ] \
+                || die "DECODE_MAX_RUNNING_REQUESTS=$DECODE_MAX_RUNNING_REQUESTS leaves no KV pool on a GPU of $gpu_mib MiB"
+            args+=(--mem-fraction-static "0.$(printf '%03d' "$permille")")
+          fi
+          [ "$ROLE" != decode ] \
+            || args+=(--max-running-requests "$DECODE_MAX_RUNNING_REQUESTS" --cuda-graph-max-bs-decode "$DECODE_MAX_RUNNING_REQUESTS")
+          case $MOE_A2A_BACKEND in
+            # Every engine's EP group is inside one node, which direct mode is for.
+            deepep_v2) args+=(--deepep-v2-mode direct) ;;
+            # Without DeepEP, capturing the prefill CUDA graphs runs out of memory.
+            none) args+=(--disable-prefill-cuda-graph) ;;
+          esac
+          [ "$ROLE" = decode ] || [ -z "$CHUNKED_PREFILL_SIZE" ] || args+=(--chunked-prefill-size "$CHUNKED_PREFILL_SIZE")
+          [ "$ROLE" = agg ] || args+=(--disaggregation-mode "$ROLE" --disaggregation-transfer-backend nixl)
+          [ "$ROLE" != prefill ] || args+=(--disaggregation-bootstrap-port 8998)
+          # Spans of every call, one service name per role. The call's rid
+          # (AIPerf sets it) is a span attribute, and k8s.pod.name, from
+          # the pod's hostname, names the engine that served it.
+          if [ -n "$TRACE_ENDPOINT" ]; then
+            export OTEL_RESOURCE_ATTRIBUTES="k8s.pod.name=$HOSTNAME"
+            args+=(--enable-trace --otlp-traces-endpoint "$TRACE_ENDPOINT" --otlp-service-name "sglang-$ROLE")
+          fi
+          echo "sglang serve ${args[*]}"
+          exec sglang serve "${args[@]}"
+        ports:
+        - containerPort: 30000
+          name: http
+        - containerPort: 8998
+          name: bootstrap
+        volumeMounts:
+        - name: shm
+          mountPath: /dev/shm
+        - name: models
+          mountPath: /models
+          readOnly: true
+        # Each engine gets its own /tmp, so engines sharing a node never collide
+        # on compile caches or SGLang's zmq IPC sockets, and it goes with the pod.
+        - name: tmp
+          mountPath: /tmp
+        # Burstable QoS with room for weight loading (CPU_PER_ENGINE and
+        # MEMORY_PER_ENGINE). No memory limit: a load-time peak above
+        # the request must not OOM-kill the engine.
+        resources:
+          requests:
+            cpu: "${TPL_CPU_PER_ENGINE}"
+            memory: ${TPL_MEMORY_PER_ENGINE}
+          limits:
+            nvidia.com/gpu: ${TPL_TP_SIZE}
+            vpc.amazonaws.com/efa: ${TPL_TP_SIZE}
+        # The cold start (weights, then CUDA-graph capture) may take up to an
+        # hour; liveness and readiness start only after it.
+        startupProbe:
+          httpGet:
+            path: /health
+            port: 30000
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 360
+        # /health pushes a one-token request through the scheduler and waits up
+        # to SGLANG_HEALTH_CHECK_TIMEOUT (20 s) for any output, so under load it
+        # can take longer than a few seconds without anything being wrong. Only
+        # liveness uses it, with a timeout above those 20 s, to restart an
+        # engine that has really stopped.
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 30000
+          periodSeconds: 60
+          timeoutSeconds: 30
+          failureThreshold: 5
+        # Ready is what makes the router add this pod as a worker, and taking
+        # it away makes the router drop the worker and abort its requests, so it
+        # uses /ready, which answers from the HTTP server without queueing
+        # behind the batch the engine is running.
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: 30000
+          periodSeconds: 10
+          timeoutSeconds: 5
+      volumes:
+      - name: shm
+        emptyDir:
+          medium: Memory
+          sizeLimit: 64Gi
+      # Staged by 2.stage-model.sh on every node an engine can land on.
+      - name: models
+        hostPath:
+          path: ${TPL_NVME_HOST_PATH}/models
+          type: Directory
+      - name: tmp
+        emptyDir:
+          sizeLimit: 64Gi
