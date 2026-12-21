@@ -1,0 +1,157 @@
+{
+ "traces": [
+  {
+   "traceID": "257fabffbc0c70bc",
+   "rootServiceName": "sglang-prefill",
+   "rootTraceName": "prefill Req probe-17",
+   "startTimeUnixNano": "1797516694945638400",
+   "durationMs": 10639,
+   "spanSet": {
+    "spans": [
+     {
+      "spanID": "31b17e512816de15",
+      "startTimeUnixNano": "1797516694945638400",
+      "durationNanos": "10639998976",
+      "attributes": [
+       {
+        "key": "k8s.pod.name",
+        "value": {
+         "stringValue": "ergo-b200-prefill-5bbfdffd5-mrc5d"
+        }
+       },
+       {
+        "key": "service.name",
+        "value": {
+         "stringValue": "sglang-prefill"
+        }
+       },
+       {
+        "key": "rid",
+        "value": {
+         "stringValue": "probe-1797516694"
+        }
+       }
+      ]
+     }
+    ],
+    "matched": 1
+   },
+   "spanSets": [
+    {
+     "spans": [
+      {
+       "spanID": "31b17e512816de15",
+       "startTimeUnixNano": "1797516694945638400",
+       "durationNanos": "10639998976",
+       "attributes": [
+        {
+         "key": "k8s.pod.name",
+         "value": {
+          "stringValue": "ergo-b200-prefill-5bbfdffd5-mrc5d"
+         }
+        },
+        {
+         "key": "service.name",
+         "value": {
+          "stringValue": "sglang-prefill"
+         }
+        },
+        {
+         "key": "rid",
+         "value": {
+          "stringValue": "probe-1797516694"
+         }
+        }
+       ]
+      }
+     ],
+     "matched": 1
+    }
+   ],
+   "serviceStats": {
+    "sglang-prefill": {
+     "spanCount": 25
+    }
+   }
+  },
+  {
+   "traceID": "546d0d0ec8a912fc",
+   "rootServiceName": "sglang-decode",
+   "rootTraceName": "decode Req probe-17",
+   "startTimeUnixNano": "1797516694944930816",
+   "durationMs": 20286,
+   "spanSet": {
+    "spans": [
+     {
+      "spanID": "5b23a2efe035fbbf",
+      "startTimeUnixNano": "1797516694944930816",
+      "durationNanos": "20286717184",
+      "attributes": [
+       {
+        "key": "service.name",
+        "value": {
+         "stringValue": "sglang-decode"
+        }
+       },
+       {
+        "key": "k8s.pod.name",
+        "value": {
+         "stringValue": "ergo-b200-decode-d8b9cdfd7-5nszt"
+        }
+       },
+       {
+        "key": "rid",
+        "value": {
+         "stringValue": "probe-1797516694"
+        }
+       }
+      ]
+     }
+    ],
+    "matched": 1
+   },
+   "spanSets": [
+    {
+     "spans": [
+      {
+       "spanID": "5b23a2efe035fbbf",
+       "startTimeUnixNano": "1797516694944930816",
+       "durationNanos": "20286717184",
+       "attributes": [
+        {
+         "key": "service.name",
+         "value": {
+          "stringValue": "sglang-decode"
+         }
+        },
+        {
+         "key": "k8s.pod.name",
+         "value": {
+          "stringValue": "ergo-b200-decode-d8b9cdfd7-5nszt"
+         }
+        },
+        {
+         "key": "rid",
+         "value": {
+          "stringValue": "probe-1797516694"
+         }
+        }
+       ]
+      }
+     ],
+     "matched": 1
+    }
+   ],
+   "serviceStats": {
+    "sglang-decode": {
+     "spanCount": 73
+    }
+   }
+  }
+ ],
+ "metrics": {
+  "inspectedBytes": "406863",
+  "completedJobs": 3,
+  "totalJobs": 3
+ }
+}

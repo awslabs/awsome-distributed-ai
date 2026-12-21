@@ -1,0 +1,172 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# The measurement Job, rendered by ../4.measure.sh with envsubst over its own variable list. It
+# runs NVIDIA's AIPerf image, pinned by digest, as a non-root user, one AIPerf invocation per rate
+# of RATES against the router. Besides the load it reads only the router's /metrics, to wait
+# until the router counts every engine, and, when TEMPO_URL is set, the spans of its calls from
+# Tempo (trace_query.py); it decides nothing about the run. ../4.measure.sh copies
+# /results out, reads the EFA counters and the pods around it, and runs postprocess.py and
+# verdict.py.
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ${JOB_NAME}
+  labels:
+    app: ergo-harness
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app: ergo-harness
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      # On a node of the layout's instance type, where the tokenizer is read from the staged
+      # checkpoint.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: node.kubernetes.io/instance-type
+                operator: In
+                values:
+                - ${INSTANCE_TYPE}
+                - ml.${INSTANCE_TYPE}
+              ${NODE_NAME_EXPR}
+      tolerations: ${TOLERATIONS}
+      containers:
+      - name: aiperf
+        # NVIDIA's AIPerf image; 4.measure.sh reads the pinned AIPerf version from its tag.
+        image: nvcr.io/nvidia/ai-dynamo/aiperf:0.15.0@sha256:d35c5ca78e2a5b7be83410ac78b6a21948cbf0d0859239f1deb4a678f20bde4c
+        imagePullPolicy: IfNotPresent
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 1000
+          runAsGroup: 1000
+          allowPrivilegeEscalation: false
+          seccompProfile:
+            type: RuntimeDefault
+          capabilities:
+            drop: ["ALL"]
+        env:
+        # AIPerf also puts the X-Request-ID it sends into the body's "rid", the id SGLang logs.
+        - name: AIPERF_ENDPOINT_REQUEST_ID_FIELD
+          value: "rid"
+        - name: ROUTER_URL
+          value: "${ROUTER_URL}"
+        - name: SERVED_MODEL_NAME
+          value: "${SERVED_MODEL_NAME}"
+        - name: TOKENIZER_MODEL
+          value: "${TOKENIZER_MODEL}"
+        - name: RATES
+          value: "${RATES}"
+        - name: DURATION_S
+          value: "${DURATION_S}"
+        - name: ISL
+          value: "${ISL}"
+        - name: OSL
+          value: "${OSL}"
+        - name: WARMUP_COUNT
+          value: "${WARMUP_COUNT}"
+        - name: SEED_BASE
+          value: "${SEED_BASE}"
+        # Serving engines per role, "agg=2" or "decode=1 prefill=1", from snapshot.py take.
+        - name: EXPECTED_WORKERS
+          value: "${EXPECTED_WORKERS}"
+        - name: ROUTER_WAIT_S
+          value: "${ROUTER_WAIT_S}"
+        # The router's --stream-idle-timeout-secs, read from its Deployment by snapshot.py.
+        - name: STREAM_IDLE_TIMEOUT_S
+          value: "${STREAM_IDLE_TIMEOUT_S}"
+        # Seconds the router's circuit breaker stays open (0 when it is disabled).
+        - name: CB_WAIT_S
+          value: "${CB_WAIT_S}"
+        # Tempo's HTTP API when the engines export traces, else empty.
+        - name: TEMPO_URL
+          value: "${TEMPO_URL}"
+        - name: TRACE_WAIT_S
+          value: "${TRACE_WAIT_S}"
+        - name: TTFT_GOODPUT_MS
+          value: "${TTFT_GOODPUT_MS}"
+        - name: ITL_MEAN_GOODPUT_MS
+          value: "${ITL_MEAN_GOODPUT_MS}"
+        command: ["/bin/bash", "-c"]
+        args:
+        - |
+          set -uo pipefail
+          mkdir -p /results
+          # The router must count every serving engine and answer a completion before the first rate.
+          why=$(python3 /harness-src/router_probe.py --router-url "$ROUTER_URL" --model "$SERVED_MODEL_NAME" \
+                  --expected-workers "$EXPECTED_WORKERS" --wait-s "$ROUTER_WAIT_S") \
+            || { echo "[aiperf-job] ABORT ${why:-router_probe.py failed; see its traceback above}"; exit 1; }
+          rc=0
+          # A call AIPerf still waits for when the rate's window closes is answered by the router
+          # within its idle timeout of silence; the grace period is that plus a minute of
+          # streaming.
+          grace=$((STREAM_IDLE_TIMEOUT_S + 60))
+          i=0
+          for r in $RATES; do
+            # The previous rate's failures may have opened the router's circuit breaker.
+            [ "$i" = 0 ] || sleep "$CB_WAIT_S"
+            d="/results/r$r"
+            mkdir -p "$d"
+            # One prompt per call: AIPerf recycles a smaller set, and the engines' prefix cache
+            # would then serve the repeats. The count covers the warmup and a Poisson count four
+            # standard deviations above the rate times the duration.
+            entries=$(awk -v r="$r" -v t="$DURATION_S" -v w="$WARMUP_COUNT" \
+              'function ceil(x) { return x == int(x) ? x : int(x) + 1 } BEGIN { print ceil(r * t) + w + ceil(4 * sqrt(r * t)) + 1 }')
+            aiperf profile --model "$SERVED_MODEL_NAME" --url "$ROUTER_URL" --endpoint-type completions --streaming \
+              --tokenizer "$TOKENIZER_MODEL" --isl "$ISL" --osl "$OSL" --extra-inputs ignore_eos:true \
+              --request-rate "$r" --arrival-pattern poisson --benchmark-duration "$DURATION_S" \
+              --benchmark-grace-period "$grace" --warmup-request-count "$WARMUP_COUNT" \
+              --num-dataset-entries "$entries" --random-seed $((SEED_BASE + i)) --artifact-dir "$d/aiperf" --ui-type none \
+              --goodput "time_to_first_token:${TTFT_GOODPUT_MS} inter_token_latency:${ITL_MEAN_GOODPUT_MS}" \
+              > "$d/aiperf.log" 2>&1
+            echo $? > "$d/exit-code"
+            echo "[aiperf-job] rate $r exited $(cat "$d/exit-code")"
+            [ "$(cat "$d/exit-code")" = 0 ] || rc=1
+            i=$((i + 1))
+          done
+          if [ -n "$TEMPO_URL" ]; then
+            dirs=()
+            for r in $RATES; do dirs+=(--rate-dir "$r=/results/r$r"); done
+            # The serving roles, from "decode=1 prefill=1".
+            roles=$(for w in $EXPECTED_WORKERS; do printf '%s ' "${w%%=*}"; done)
+            python3 /harness-src/trace_query.py --tempo-url "$TEMPO_URL" "${dirs[@]}" --roles "$roles" \
+              --wait-s "$TRACE_WAIT_S" --output /results/trace.json > /results/trace.log 2>&1
+            echo "[aiperf-job] trace query exited $? ($(tr '\n' ';' < /results/trace.log | cut -c1-300))"
+          fi
+          echo "[aiperf-job] DONE rc=${rc}"
+          # Kept until 4.measure.sh has copied the results and touched /results/.collected.
+          for _ in $(seq 720); do [ -f /results/.collected ] && break; sleep 5; done
+          exit "$rc"
+        resources:
+          requests:
+            cpu: "8"
+            memory: 16Gi
+          limits:
+            memory: 32Gi
+        volumeMounts:
+        - name: harness-src
+          mountPath: /harness-src
+          readOnly: true
+        - name: results
+          mountPath: /results
+        - name: models
+          mountPath: /models
+          readOnly: true
+      volumes:
+      - name: harness-src
+        configMap:
+          name: ergo-harness
+      - name: results
+        emptyDir: {}
+      - name: models
+        hostPath:
+          path: ${NVME_HOST_PATH}/models
+          type: Directory
