@@ -19,6 +19,8 @@
 #   AWS_REGION_AMGP  region of the AMP/AMG CloudFormation stack
 #   STACK_NAME       name of that stack (deploy-obs.sh default: eks-observability)
 # Optional:
+#   CAPACITY_BLOCK_RATES_FILE  your copy of recording-rules/capacity-block-rates.example.yaml,
+#                        loaded as the rule groups namespace capacity-block-rates
 #   BASE_SCRAPE_CONFIGS  space-separated files in eks-managed-observability/scrape-configs
 #                        to keep (default: "dcgm-exporter.yaml"). List every job you
 #                        selected with deploy-obs.sh, or it is dropped.
@@ -46,7 +48,13 @@ stack_output() {
 
 # --- Rule groups namespace names, one per rule file ---------------------------
 RULE_FILES=("$SCRIPT_DIR/recording-rules/gpu-cost.yaml" "$SCRIPT_DIR"/recording-rules/engines/*.yaml)
+RATES_FILE="${CAPACITY_BLOCK_RATES_FILE:-}"
+if [ "$MODE" = add ] && [ -n "$RATES_FILE" ]; then
+  [ -f "$RATES_FILE" ] || { echo "No such file: $RATES_FILE" >&2; exit 1; }
+  RULE_FILES+=("$RATES_FILE")
+fi
 rule_namespace() {
+  if [ -n "$RATES_FILE" ] && [ "$1" = "$RATES_FILE" ]; then echo capacity-block-rates; return; fi
   local base
   base=$(basename "$1" .yaml)
   if [ "$base" = gpu-cost ]; then echo gpu-cost; else echo "inference-engine-$base"; fi
@@ -117,6 +125,13 @@ apply_rules() {
 }
 
 echo "Recording rules:"
+if [ "$MODE" = --remove ]; then
+  # Also remove the Capacity Block rates, if they were loaded.
+  if aws amp delete-rule-groups-namespace --workspace-id "$WORKSPACE_ID" \
+       --name capacity-block-rates --region "$AWS_REGION_AMGP" 2>/dev/null; then
+    echo "  capacity-block-rates: deleted"
+  fi
+fi
 for f in "${RULE_FILES[@]}"; do
   name=$(rule_namespace "$f")
   if [ "$MODE" = add ]; then

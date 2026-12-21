@@ -4,7 +4,9 @@
 # eks-managed-observability and eks-in-cluster):
 #   OpenCost        node_total_hourly_cost, node_gpu_count, container_gpu_allocation,
 #                   kube_node_labels
-#   DCGM exporter   DCGM_FI_DEV_GPU_UTIL_RATIO (4.x) or DCGM_FI_DEV_GPU_UTIL
+#   optional        gpu_cost:capacity_block_hourly:usd (capacity-block-rates.example.yaml)
+#   DCGM exporter   DCGM_FI_DEV_GPU_UTIL_RATIO (DCGM Exporter 4.9.0 and later)
+#                   or DCGM_FI_DEV_GPU_UTIL (earlier versions)
 #   engine adapters inference:pod_info, inference:generation_tokens:rate5m
 #                   (recording-rules/engines/<engine>.yaml)
 # Scrape each source once: a second scrape of the same target doubles the
@@ -26,11 +28,57 @@ groups:
   - record: gpu_cost:node_gpu_capacity:count
     expr: max by (node, instance_type, region) (node_gpu_count > 0)
 
-  - record: gpu_cost:node_hourly:usd
+  # How the node was bought, from the EKS managed node group or Karpenter
+  # label. Value 1.
+  #   capacity_type: on-demand | spot | capacity-block | reserved | unknown
+  # kube_node_labels can come from more than one exporter (OpenCost, and
+  # kube-state-metrics, which by default exports no node labels), so this
+  # records one series per node and source first...
+  - record: gpu_cost:node_capacity_type_by_source:info
+    expr: |
+      max by (node, capacity_type) (
+        label_replace(label_replace(label_replace(label_replace(label_replace(
+          label_replace(
+            0 * (kube_node_labels and on (node) gpu_cost:node_gpu_capacity:count) + 1,
+            "capacity_type", "$1", "label_karpenter_sh_capacity_type", "(.+)"),
+            "capacity_type", "$1", "label_eks_amazonaws_com_capacityType", "(.+)"),
+          "capacity_type", "on-demand", "capacity_type", "(?i)on[-_]demand"),
+          "capacity_type", "spot", "capacity_type", "(?i)spot"),
+          "capacity_type", "capacity-block", "capacity_type", "(?i)capacity[-_]block"),
+          "capacity_type", "unknown", "capacity_type", "")
+      )
+
+  # ...then keeps the "unknown" series only for nodes that have no other.
+  - record: gpu_cost:node_capacity_type:info
+    expr: |
+      gpu_cost:node_capacity_type_by_source:info{capacity_type!="unknown"}
+        or on (node)
+      gpu_cost:node_capacity_type_by_source:info{capacity_type="unknown"}
+
+  # The price OpenCost publishes for the node: the AWS public On-Demand list
+  # price, or the Spot price when Spot price history is enabled.
+  - record: gpu_cost:node_list_hourly:usd
     expr: |
       max by (node, instance_type, region) (node_total_hourly_cost)
         and on (node)
       gpu_cost:node_gpu_capacity:count
+
+  # Node price used for all cost figures. A Capacity Block node takes the
+  # reader-supplied hourly rate for its instance type
+  # (gpu_cost:capacity_block_hourly:usd, see
+  # recording-rules/capacity-block-rates.example.yaml) when one exists;
+  # every other node takes the OpenCost price.
+  - record: gpu_cost:node_hourly:usd
+    expr: |
+      (
+        (0 * gpu_cost:node_list_hourly:usd + 1)
+          * on (instance_type) group_left ()
+        max by (instance_type) (gpu_cost:capacity_block_hourly:usd)
+          and on (node)
+        gpu_cost:node_capacity_type:info{capacity_type="capacity-block"}
+      )
+        or on (node)
+      gpu_cost:node_list_hourly:usd
 
   - record: gpu_cost:node_per_gpu_hourly:usd
     expr: |
@@ -38,25 +86,29 @@ groups:
         / on (node, instance_type, region)
       gpu_cost:node_gpu_capacity:count
 
-  # How the node was bought, from the EKS managed node group or Karpenter
-  # label, and which price OpenCost can apply to it. Value 1.
-  #   capacity_type: on-demand | spot | capacity-block | reserved | unknown
-  #   price_basis:   on-demand-list | spot-or-on-demand-list
+  # Which price gpu_cost:node_hourly:usd holds for the node. Value 1.
+  #   capacity-block-rate     the reader-supplied Capacity Block rate
+  #   none                    OpenCost published no price, or 0
+  #   spot-or-on-demand-list  Spot node: the Spot price if Spot price history
+  #                           is enabled and found one, otherwise On-Demand list
+  #   on-demand-list          every other node, including Capacity Block nodes
+  #                           without a supplied rate
   - record: gpu_cost:node_price_basis:info
     expr: |
-      max by (node, capacity_type, price_basis) (
-        label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(
-          label_replace(label_replace(
-            0 * (kube_node_labels and on (node) gpu_cost:node_gpu_capacity:count) + 1,
-            "capacity_type", "$1", "label_karpenter_sh_capacity_type", "(.+)"),
-            "capacity_type", "$1", "label_eks_amazonaws_com_capacityType", "(.+)"),
-          "capacity_type", "on-demand", "capacity_type", "(?i)on[-_]demand"),
-          "capacity_type", "spot", "capacity_type", "(?i)spot"),
-          "capacity_type", "capacity-block", "capacity_type", "(?i)capacity[-_]block"),
-          "capacity_type", "unknown", "capacity_type", ""),
-          "price_basis", "on-demand-list", "capacity_type", ".*"),
-          "price_basis", "spot-or-on-demand-list", "capacity_type", "spot")
-      )
+      label_replace(
+        gpu_cost:node_capacity_type:info{capacity_type="capacity-block"}
+          and on (node)
+        (gpu_cost:node_list_hourly:usd * on (instance_type) group_left () max by (instance_type) (gpu_cost:capacity_block_hourly:usd)),
+        "price_basis", "capacity-block-rate", "", "")
+        or on (node)
+      label_replace(
+        gpu_cost:node_capacity_type:info unless on (node) (gpu_cost:node_list_hourly:usd > 0),
+        "price_basis", "none", "", "")
+        or on (node)
+      label_replace(label_replace(
+        gpu_cost:node_capacity_type:info,
+        "price_basis", "on-demand-list", "", ""),
+        "price_basis", "spot-or-on-demand-list", "capacity_type", "spot")
 
   # --- Pods ------------------------------------------------------------------
   - record: gpu_cost:pod_gpu_allocation:count
@@ -77,8 +129,8 @@ groups:
       gpu_cost:node_per_gpu_hourly:usd
 
   # GPU busy ratio (0-1) per pod, from the DCGM exporter's pod mapping.
-  # DCGM exporter 4.x publishes DCGM_FI_DEV_GPU_UTIL_RATIO (0-1); older
-  # versions publish DCGM_FI_DEV_GPU_UTIL (0-100). Either is accepted.
+  # DCGM Exporter 4.9.0 and later publish DCGM_FI_DEV_GPU_UTIL_RATIO (0-1);
+  # earlier versions publish DCGM_FI_DEV_GPU_UTIL (0-100). Either is accepted.
   - record: gpu_util:pod:ratio
     expr: |
       avg by (namespace, pod) (

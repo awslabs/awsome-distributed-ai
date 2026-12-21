@@ -7,11 +7,13 @@
 #   CLUSTER_NAME   EKS cluster name, used as OpenCost's cluster ID
 # Optional:
 #   ENABLE_SPOT_PRICE_HISTORY=true  price Spot nodes from EC2 DescribeSpotPriceHistory.
-#       Creates the IAM role opencost-spot-price-history (allowed only
+#       Creates the IAM role SPOT_ROLE_NAME (allowed only
 #       ec2:DescribeSpotPriceHistory) and an EKS Pod Identity association for
 #       the opencost ServiceAccount. Needs AWS_REGION (the cluster's region),
 #       the EKS Pod Identity Agent add-on, and IAM permissions to create roles.
 #       Without it, Spot nodes are priced at the On-Demand list price.
+#   SPOT_ROLE_NAME  IAM role name (default opencost-spot-price-history-$CLUSTER_NAME).
+#       IAM role names are account-wide, so the default includes the cluster name.
 set -euo pipefail
 
 : "${CLUSTER_NAME:?set CLUSTER_NAME to your EKS cluster name}"
@@ -19,7 +21,7 @@ ENABLE_SPOT_PRICE_HISTORY="${ENABLE_SPOT_PRICE_HISTORY:-false}"
 
 OPENCOST_CHART_VERSION=2.5.36   # OpenCost 1.121.5
 NAMESPACE=opencost
-SPOT_ROLE_NAME=opencost-spot-price-history
+SPOT_ROLE_NAME="${SPOT_ROLE_NAME:-opencost-spot-price-history-$CLUSTER_NAME}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 if [ "$ENABLE_SPOT_PRICE_HISTORY" = "true" ]; then
@@ -73,18 +75,32 @@ kubectl -n "$NAMESPACE" rollout status deployment/opencost --timeout=5m
 
 # Read the metrics through the API server proxy; this opens no local port.
 echo "Waiting for OpenCost to publish node prices (up to 5 minutes)..."
+# The read goes through the API server's service proxy, so the control plane
+# must reach port 9003 on the OpenCost pod. Each try is bounded to 5 seconds.
 METRICS=""
+LAST_ERR=""
+ERR_FILE=$(mktemp)
 for _ in $(seq 1 30); do
-  METRICS=$(kubectl get --raw "/api/v1/namespaces/$NAMESPACE/services/opencost:9003/proxy/metrics" 2>/dev/null || true)
-  if grep -q '^node_total_hourly_cost' <<<"$METRICS"; then
-    break
+  if METRICS=$(kubectl get --raw "/api/v1/namespaces/$NAMESPACE/services/opencost:9003/proxy/metrics" \
+       --request-timeout=5s 2>"$ERR_FILE"); then
+    LAST_ERR=""
+    grep -q '^node_total_hourly_cost' <<<"$METRICS" && break
+  else
+    LAST_ERR=$(tail -1 "$ERR_FILE")
   fi
-  sleep 10
+  sleep 5
 done
+rm -f "$ERR_FILE"
 
 if ! grep -q '^node_total_hourly_cost' <<<"$METRICS"; then
-  echo "OpenCost is running but has not published node_total_hourly_cost yet." >&2
-  echo "Check: kubectl -n $NAMESPACE logs deployment/opencost -c opencost" >&2
+  if [ -n "$LAST_ERR" ]; then
+    echo "Could not read OpenCost's metrics through the API server: $LAST_ERR" >&2
+    echo "If this is a timeout, the node security group may block the control plane" >&2
+    echo "from port 9003. Check with: kubectl -n $NAMESPACE port-forward service/opencost 9003:9003" >&2
+  else
+    echo "OpenCost is running but has not published node_total_hourly_cost yet." >&2
+    echo "Check: kubectl -n $NAMESPACE logs deployment/opencost -c opencost" >&2
+  fi
   exit 1
 fi
 

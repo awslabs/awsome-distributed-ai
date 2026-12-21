@@ -18,6 +18,7 @@
 # Prometheus, eks-in-cluster). Both must give the same result.
 rule_files:
 - ../gpu-cost.yaml
+- ../capacity-block-rates.example.yaml   # rate 32 $/h for p5.48xlarge
 - ../engines/vllm.yaml
 - ../engines/sglang.yaml
 
@@ -58,7 +59,7 @@ tests:
   # --- DCGM exporter (workload labels arrive as exported_*) ---
   - series: 'DCGM_FI_DEV_GPU_UTIL{job="dcgm-exporter", gpu="0", kubernetes_node="ip-10-0-0-1", namespace="gpu-operator", pod="nvidia-dcgm-exporter-abc", exported_namespace="team-a", exported_pod="vllm-a"}'
     values: '75x20'
-  # dcgm-exporter 4.x name and 0-1 scale
+  # DCGM Exporter 4.9.0+ name and 0-1 scale
   - series: 'DCGM_FI_DEV_GPU_UTIL_RATIO{job="dcgm-exporter", gpu="1", kubernetes_node="ip-10-0-0-1", namespace="gpu-operator", pod="nvidia-dcgm-exporter-abc", exported_namespace="team-b", exported_pod="sglang-b"}'
     values: '0.5x20'
   - series: 'DCGM_FI_DEV_GPU_UTIL{job="dcgm-exporter", gpu="2", kubernetes_node="ip-10-0-0-1", namespace="gpu-operator", pod="nvidia-dcgm-exporter-abc", exported_namespace="team-c", exported_pod="vllm-c"}'
@@ -157,3 +158,103 @@ tests:
       value: 0.5555555555555555
     - labels: 'inference:usd_per_1m_output_tokens{team="team-b", model="qwen2.5-1.5b-instruct", inference_engine="sglang", instance_type="g6.12xlarge"}'
       value: 1.111111111111111
+
+# --- Price basis: Capacity Block rates, missing prices, and a second
+# kube_node_labels source (kube-state-metrics, no node labels by default).
+- interval: 1m
+  input_series:
+  # Capacity Block node with a supplied rate (p5.48xlarge: $32/h), list price 55.04
+  - series: 'node_total_hourly_cost{job="opencost", node="cb-1", instance_type="p5.48xlarge", region="us-east-2"}'
+    values: '55.04x20'
+  - series: 'node_gpu_count{job="opencost", node="cb-1", instance_type="p5.48xlarge", region="us-east-2"}'
+    values: '8x20'
+  - series: 'kube_node_labels{job="opencost", node="cb-1", label_eks_amazonaws_com_capacityType="CAPACITY_BLOCK"}'
+    values: '1x20'
+  - series: 'kube_node_labels{job="kube-state-metrics", node="cb-1"}'
+    values: '1x20'
+  # Capacity Block node with no supplied rate: keeps the list price
+  - series: 'node_total_hourly_cost{job="opencost", node="cb-2", instance_type="p4d.24xlarge", region="us-east-2"}'
+    values: '32.77x20'
+  - series: 'node_gpu_count{job="opencost", node="cb-2", instance_type="p4d.24xlarge", region="us-east-2"}'
+    values: '8x20'
+  - series: 'kube_node_labels{job="opencost", node="cb-2", label_eks_amazonaws_com_capacityType="CAPACITY_BLOCK"}'
+    values: '1x20'
+  # Instance type with no price in the price list
+  - series: 'node_total_hourly_cost{job="opencost", node="np-1", instance_type="p6e-gb200.36xlarge", region="us-east-2"}'
+    values: '0x20'
+  - series: 'node_gpu_count{job="opencost", node="np-1", instance_type="p6e-gb200.36xlarge", region="us-east-2"}'
+    values: '4x20'
+  - series: 'kube_node_labels{job="opencost", node="np-1", label_karpenter_sh_capacity_type="reserved"}'
+    values: '1x20'
+  # On-Demand node, also seen by kube-state-metrics
+  - series: 'node_total_hourly_cost{job="opencost", node="od-1", instance_type="g6.12xlarge", region="us-east-2"}'
+    values: '4x20'
+  - series: 'node_gpu_count{job="opencost", node="od-1", instance_type="g6.12xlarge", region="us-east-2"}'
+    values: '4x20'
+  - series: 'kube_node_labels{job="opencost", node="od-1", label_eks_amazonaws_com_capacityType="ON_DEMAND"}'
+    values: '1x20'
+  - series: 'kube_node_labels{job="kube-state-metrics", node="od-1"}'
+    values: '1x20'
+
+  promql_expr_test:
+  # One series per node despite the second source.
+  - expr: gpu_cost:node_price_basis:info
+    eval_time: 10m
+    exp_samples:
+    - labels: 'gpu_cost:node_price_basis:info{node="cb-1", capacity_type="capacity-block", price_basis="capacity-block-rate"}'
+      value: 1
+    - labels: 'gpu_cost:node_price_basis:info{node="cb-2", capacity_type="capacity-block", price_basis="on-demand-list"}'
+      value: 1
+    - labels: 'gpu_cost:node_price_basis:info{node="np-1", capacity_type="reserved", price_basis="none"}'
+      value: 1
+    - labels: 'gpu_cost:node_price_basis:info{node="od-1", capacity_type="on-demand", price_basis="on-demand-list"}'
+      value: 1
+
+  - expr: gpu_cost:node_per_gpu_hourly:usd
+    eval_time: 10m
+    exp_samples:
+    - labels: 'gpu_cost:node_per_gpu_hourly:usd{node="cb-1", instance_type="p5.48xlarge", region="us-east-2"}'
+      value: 4
+    - labels: 'gpu_cost:node_per_gpu_hourly:usd{node="cb-2", instance_type="p4d.24xlarge", region="us-east-2"}'
+      value: 4.09625
+    - labels: 'gpu_cost:node_per_gpu_hourly:usd{node="np-1", instance_type="p6e-gb200.36xlarge", region="us-east-2"}'
+      value: 0
+    - labels: 'gpu_cost:node_per_gpu_hourly:usd{node="od-1", instance_type="g6.12xlarge", region="us-east-2"}'
+      value: 1
+
+  # The dashboard's Nodes table join works with the second source present.
+  - expr: sum by (node, instance_type, region) (gpu_cost:node_hourly:usd{node="od-1"}) * on (node) group_left (capacity_type, price_basis) gpu_cost:node_price_basis:info
+    eval_time: 10m
+    exp_samples:
+    - labels: '{node="od-1", instance_type="g6.12xlarge", region="us-east-2", capacity_type="on-demand", price_basis="on-demand-list"}'
+      value: 4
+
+# --- Dashboard expressions the review flagged.
+- interval: 1m
+  input_series:
+  # One node, 4 GPUs, $4/h; one pod with 1 GPU; no DCGM pod mapping, so no idle cost.
+  - series: 'node_total_hourly_cost{job="opencost", node="n1", instance_type="g6.12xlarge", region="us-east-1"}'
+    values: '4x60'
+  - series: 'node_gpu_count{job="opencost", node="n1", instance_type="g6.12xlarge", region="us-east-1"}'
+    values: '4x60'
+  - series: 'container_gpu_allocation{job="opencost", namespace="ns1", pod="p1", container="c", node="n1"}'
+    values: '1x60'
+  # A pod attributed to team-x for only the last 11 minutes of the hour, at $1.20/h.
+  - series: 'inference:pod_hourly:usd{namespace="tx", pod="short-lived", team="team-x", model="m", inference_engine="vllm"}'
+    values: '_x49 1.2x10'
+
+  promql_expr_test:
+  # Waste with no idle-cost series: the unallocated share, 3 of 4 GPUs.
+  - expr: ((sum(gpu_cost:pod_idle_hourly:usd) or vector(0)) + (sum(gpu_cost:node_unallocated_hourly:usd) or vector(0))) / sum(gpu_cost:node_hourly:usd)
+    eval_time: 60m
+    exp_samples:
+    - labels: '{}'
+      value: 0.75
+
+  # Spend in a 1-hour range: 11 one-minute samples x $1.20/h / 60 = $0.22,
+  # not $1.20 (the average x the whole range).
+  - expr: sum by (team) (sum_over_time(inference:pod_hourly:usd{team=~".*"}[1h])) / 60
+    eval_time: 60m
+    exp_samples:
+    - labels: '{team="team-x"}'
+      value: 0.22

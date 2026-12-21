@@ -35,7 +35,8 @@ for v in "$TEAM" "$MODEL" "$ENGINE" ${MONITORING_NAMESPACE:+"$MONITORING_NAMESPA
 done
 [[ "$METRICS_SERVICE_PORT" =~ ^[0-9]+$ ]] || { echo "METRICS_SERVICE_PORT must be a number" >&2; exit 2; }
 if [ ! -f "$SCRIPT_DIR/recording-rules/engines/$ENGINE.yaml" ]; then
-  echo "Warning: no recording-rules/engines/$ENGINE.yaml; this engine's tokens will not be counted." >&2
+  echo "Warning: no recording-rules/engines/$ENGINE.yaml; this engine's tokens will not be counted" >&2
+  echo "and its cost will not be attributed to the team or model (only to the namespace)." >&2
 fi
 
 kubectl -n "$NS" get service "$SVC" >/dev/null

@@ -315,7 +315,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(gpu_cost:pod_idle_hourly:usd)",
+          "expr": "sum(gpu_cost:pod_idle_hourly:usd) or vector(0)",
           "legendFormat": "__auto",
           "refId": "A",
           "range": true,
@@ -388,7 +388,7 @@
     {
       "type": "stat",
       "title": "Waste",
-      "description": "(Idle + unallocated) / GPU node spend.",
+      "description": "(Idle + unallocated) / GPU node spend. Idle cost counts only when the DCGM Exporter maps GPUs to pods; without that mapping this shows the unallocated share alone.",
       "id": 7,
       "datasource": {
         "type": "prometheus",
@@ -447,7 +447,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "(sum(gpu_cost:pod_idle_hourly:usd) + sum(gpu_cost:node_unallocated_hourly:usd)) / sum(gpu_cost:node_hourly:usd)",
+          "expr": "((sum(gpu_cost:pod_idle_hourly:usd) or vector(0)) + (sum(gpu_cost:node_unallocated_hourly:usd) or vector(0))) / sum(gpu_cost:node_hourly:usd)",
           "legendFormat": "__auto",
           "refId": "A",
           "range": true,
@@ -530,7 +530,7 @@
     {
       "type": "piechart",
       "title": "Spend by team in time range ($)",
-      "description": "Average hourly cost over the dashboard time range x its length in hours.",
+      "description": "Sum of the 1-minute cost samples in the time range, so a pod that ran for part of the range is charged only for that part. The divisor 60 assumes the recording rules' 1m interval.",
       "id": 10,
       "datasource": {
         "type": "prometheus",
@@ -576,7 +576,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (team) (avg_over_time(inference:pod_hourly:usd{team=~\"$team\"}[$__range])) * $__range_s / 3600",
+          "expr": "sum by (team) (sum_over_time(inference:pod_hourly:usd{team=~\"$team\"}[$__range])) / 60",
           "legendFormat": "{{team}}",
           "refId": "A",
           "range": false,
@@ -587,7 +587,7 @@
     {
       "type": "piechart",
       "title": "Spend by model in time range ($)",
-      "description": "",
+      "description": "Sum of the 1-minute cost samples in the time range, so a pod that ran for part of the range is charged only for that part. The divisor 60 assumes the recording rules' 1m interval.",
       "id": 11,
       "datasource": {
         "type": "prometheus",
@@ -633,7 +633,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (model) (avg_over_time(inference:pod_hourly:usd{team=~\"$team\"}[$__range])) * $__range_s / 3600",
+          "expr": "sum by (model) (sum_over_time(inference:pod_hourly:usd{team=~\"$team\"}[$__range])) / 60",
           "legendFormat": "{{model}}",
           "refId": "A",
           "range": false,
@@ -839,7 +839,7 @@
     {
       "type": "timeseries",
       "title": "$ per 1M output tokens over time",
-      "description": "",
+      "description": "GPU cost / output tokens over the last 5 minutes. Expect short spikes when traffic starts or stops: the GPU is billed in full while few tokens are produced.",
       "id": 16,
       "datasource": {
         "type": "prometheus",
@@ -888,7 +888,7 @@
             "uid": "${datasource}"
           },
           "expr": "inference:usd_per_1m_output_tokens{team=~\"$team\"}",
-          "legendFormat": "{{model}} / {{inference_engine}} / {{instance_type}}",
+          "legendFormat": "{{model}} / {{inference_engine}} / {{instance_type}} ({{team}})",
           "refId": "A",
           "range": true,
           "instant": false
@@ -1307,7 +1307,7 @@
     {
       "type": "table",
       "title": "GPU nodes, price basis and price per GPU",
-      "description": "Price basis: on-demand-list = AWS public On-Demand price. spot-or-on-demand-list = Spot price from DescribeSpotPriceHistory when OpenCost has that permission, otherwise On-Demand. Capacity Block and reserved nodes are priced at On-Demand list. See the README.",
+      "description": "Price basis: on-demand-list = AWS public On-Demand price. spot-or-on-demand-list = Spot price from DescribeSpotPriceHistory when enabled, otherwise On-Demand. capacity-block-rate = the rate you supplied for Capacity Blocks. none = no price published. See the README.",
       "id": 24,
       "datasource": {
         "type": "prometheus",

@@ -4,12 +4,12 @@
 #
 # Required environment:
 #   TARGETS  comma-separated "<base URL>|<served model name>" pairs, e.g.
-#            "http://cosmos-reason.team-a.svc.cluster.local:8080|nvidia/Cosmos-Reason1-7B"
+#            "http://cosmos-reason.team-a.svc.cluster.local:8000|nvidia/Cosmos-Reason1-7B"
 # Optional:
 #   CONCURRENCY (default 8), DURATION_SECONDS (default 1800), MAX_TOKENS (default 256)
 set -euo pipefail
 
-: "${TARGETS:?set TARGETS, e.g. http://cosmos-reason.team-a.svc.cluster.local:8080|<served model name>}"
+: "${TARGETS:?set TARGETS, e.g. http://cosmos-reason.team-a.svc.cluster.local:8000|<served model name>}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 kubectl create namespace load-generator --dry-run=client -o yaml | kubectl apply -f -
