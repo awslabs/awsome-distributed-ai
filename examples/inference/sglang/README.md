@@ -46,7 +46,7 @@ ECR, printing the image URI on the last line:
 
 Set that URI as `<YOUR_ECR_IMAGE>` in the sample's manifest. Single-node samples run the upstream image directly and don't need this build.
 Samples that need a different SGLang build pass `BASE_IMAGE`, `EFA_VERSION` and `ALGORITHM_NAME` (the ECR repository) through the
-environment; the defaults build the image above. The DeepSeek-V4.1 sample's README gives its values.
+environment; the defaults build the image above. The DeepSeek-V4.1 sample's README gives its values. `NIXL_VERSION` reinstalls `nixl` and `nixl-cu13` at that version (empty, the default, keeps the base image's own NIXL), `IMAGE_TAG` sets the pushed tag (default: a timestamp), and `AWS_REGION` picks the ECR region (default: `AWS_DEFAULT_REGION`, then the profile's region).
 The image sets `NCCL_NET_PLUGIN=ofi`, so NCCL loads the aws-ofi-nccl plugin whichever package the EFA installer chose (installer 1.42.0 and later, whose aws-ofi-nccl ships `libnccl-net-ofi.so`); `build-image.sh` runs the built image once and exits without pushing if the variable is not `ofi` or `libnccl-net-ofi.so` does not load.
 
 ### Pre-stage model weights
