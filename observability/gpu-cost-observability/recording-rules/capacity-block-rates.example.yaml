@@ -1,0 +1,23 @@
+# Optional: hourly rates for Capacity Block for ML nodes.
+#
+# The AWS price list has no hourly On-Demand rate for a Capacity Block; you
+# pay an upfront fee for the reservation. Without a rate here, Capacity Block
+# nodes are priced at the On-Demand list price (price_basis="on-demand-list").
+#
+# Copy this file, set one series per instance type, and pass it to
+# 1.connect-managed-backend.sh with CAPACITY_BLOCK_RATES_FILE=<your copy>.
+# It is loaded as the rule groups namespace "capacity-block-rates".
+#
+#   rate = upfront fee / number of instances / hours in the block
+#   e.g. $11,040 for 1 instance for 24 h = $460/h
+#
+# The rate is keyed by instance type only: if you hold blocks of the same
+# instance type bought at different rates, use their average.
+# Nodes that get a rate here show price_basis="capacity-block-rate".
+groups:
+- name: capacity-block-rates
+  interval: 1m
+  rules:
+  - record: gpu_cost:capacity_block_hourly:usd
+    # Example value only. Replace with your block's rate.
+    expr: label_replace(vector(32), "instance_type", "p5.48xlarge", "", "")
