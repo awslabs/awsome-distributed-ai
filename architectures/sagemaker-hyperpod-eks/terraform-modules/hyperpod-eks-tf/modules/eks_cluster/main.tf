@@ -126,7 +126,11 @@ resource "aws_eks_addon" "pod_identity" {
 # Add CoreDNS using AWS CLI so that Terraform doesn't wait for it to be active
 resource "null_resource" "coredns_addon" {
   provisioner "local-exec" {
-    command = "aws eks create-addon --region ${data.aws_region.current.region} --cluster-name ${aws_eks_cluster.cluster.name} --addon-name coredns"
+    environment = {
+      REGION           = data.aws_region.current.region
+      EKS_CLUSTER_NAME = aws_eks_cluster.cluster.name
+    }
+    command = "aws eks create-addon --region=\"$REGION\" --cluster-name=\"$EKS_CLUSTER_NAME\" --addon-name coredns"
   }
 
   depends_on = [aws_eks_cluster.cluster]

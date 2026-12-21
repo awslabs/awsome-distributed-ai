@@ -376,7 +376,12 @@ resource "null_resource" "guardduty_cleanup" {
 
   provisioner "local-exec" {
     when    = destroy
-    command = "${path.module}/scripts/guardduty-cleanup.sh ${self.triggers.region} ${self.triggers.vpc_id}"
+    command = "\"$CLEANUP_SCRIPT\" \"$REGION\" \"$VPC_ID\""
+    environment = {
+      CLEANUP_SCRIPT = "${path.module}/scripts/guardduty-cleanup.sh"
+      REGION         = self.triggers.region
+      VPC_ID         = self.triggers.vpc_id
+    }
   }
 
   depends_on = [
