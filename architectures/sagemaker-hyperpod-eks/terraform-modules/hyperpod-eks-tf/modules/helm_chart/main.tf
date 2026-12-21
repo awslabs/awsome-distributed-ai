@@ -115,13 +115,18 @@ resource "null_resource" "gpu_operator_dependency_update" {
   }
 
   provisioner "local-exec" {
+    environment = {
+      HELM_REPO_DIR      = "/tmp/helm-repo"
+      HELM_REPO_PATH     = var.helm_repo_path
+      HELM_REPO_REVISION = local.revision
+    }
     command = <<-EOT
       set -e
-      GPU_OPERATOR_PATH=/tmp/helm-repo/${var.helm_repo_path}/charts/gpu-operator
+      GPU_OPERATOR_PATH="$HELM_REPO_DIR/$HELM_REPO_PATH/charts/gpu-operator"
       if [ -d "$GPU_OPERATOR_PATH" ]; then
         helm dependency update "$GPU_OPERATOR_PATH"
       else
-        echo "Warning: the chart at revision ${local.revision} has no GPU Operator ($GPU_OPERATOR_PATH not found)."
+        echo "Warning: the chart at revision $HELM_REPO_REVISION has no GPU Operator ($GPU_OPERATOR_PATH not found)."
         echo "Warning: enable_gpu_operator = true has no effect at this revision, and the standalone NVIDIA device plugin stays disabled."
       fi
     EOT
