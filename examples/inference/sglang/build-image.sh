@@ -69,7 +69,8 @@ print("  " + " | ".join(p + " " + v(p) for p in ("nixl", "nixl-cu13", "sglang"))
 # NCCL turns NCCL_NET_PLUGIN=ofi into libnccl-net-ofi.so. Without the setting,
 # an image whose aws-ofi-nccl package has no libnccl-net.so (the NGC package,
 # EFA installer 1.48.0 on) uses sockets between nodes; requiring it for every
-# image keeps the plugin NCCL loads independent of EFA_VERSION.
+# image keeps the plugin NCCL loads the same from EFA installer 1.42.0 on, the
+# first to bundle an aws-ofi-nccl that ships libnccl-net-ofi.so.
 docker run --rm --entrypoint python3 "${algorithm_name}" -c '
 import ctypes, os, sys
 name = os.environ.get("NCCL_NET_PLUGIN")
