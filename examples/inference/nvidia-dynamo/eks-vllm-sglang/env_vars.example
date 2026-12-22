@@ -1,0 +1,67 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# Copy to `env_vars` and edit. Every script sources `env_vars`; do not put secrets in it.
+
+# ---- Cluster ----
+# kubectl/helm context to use. Empty = the current context.
+export KUBE_CONTEXT="${KUBE_CONTEXT:-}"
+export NAMESPACE="${NAMESPACE:-dynamo-system}"
+
+# Where the pods run: one node label. The default selects by instance type.
+# To keep every pod of a scenario on one instance, select that node:
+#   NODE_SELECTOR_KEY=kubernetes.io/hostname  NODE_SELECTOR_VALUE=<node name>
+export NODE_SELECTOR_KEY="${NODE_SELECTOR_KEY:-node.kubernetes.io/instance-type}"
+export NODE_SELECTOR_VALUE="${NODE_SELECTOR_VALUE:-p6-b200.48xlarge}"
+
+# ---- Versions ----
+export DYNAMO_VERSION="${DYNAMO_VERSION:-1.7.1}"
+# Runtime images.
+# On P7-VeraRubin the stock vLLM image cannot run Qwen3 (README, "Notes for P7-VeraRubin"); use
+#   VLLM_IMAGE=nvcr.io/nvidia/ai-dynamo/vllm-runtime:1.7.0-mistral-large-4-dev.1
+export VLLM_IMAGE="${VLLM_IMAGE:-nvcr.io/nvidia/ai-dynamo/vllm-runtime:${DYNAMO_VERSION}}"
+export SGLANG_IMAGE="${SGLANG_IMAGE:-nvcr.io/nvidia/ai-dynamo/sglang-runtime:${DYNAMO_VERSION}}"
+# Attention backend of the SGLang Qwen scenarios. triton runs on every NVIDIA GPU. Without the flag SGLang picks
+# a backend for the GPU (trtllm_mha on Rubin), and FlashInfer in the 1.7.1 image has no such kernel for Rubin (sm_107).
+# Other choices are listed in `python3 -m dynamo.sglang --help` (flashinfer, fa3, trtllm_mha, ...).
+export SGLANG_ATTENTION_BACKEND="${SGLANG_ATTENTION_BACKEND:-triton}"
+# Workers of qwen-sglang-disagg-nvlink only: the SGLang image with a newer UCX under NIXL, built from
+# docker/sglang-ucx.Dockerfile and pushed to your registry. No default; that scenario needs it.
+export SGLANG_UCX_IMAGE="${SGLANG_UCX_IMAGE:-}"
+
+# ---- Shared storage ----
+# An existing PersistentVolumeClaim in $NAMESPACE that every node can mount (FSx for Lustre, for example).
+# It is mounted at /fsx; models are stored under /fsx/models.
+export PVC="${PVC:-dynamo-fsx}"
+
+# ---- Debugging ----
+# y makes UCX print the transport it selects for each connection (disaggregated vLLM scenarios).
+export UCX_PROTO_INFO="${UCX_PROTO_INFO:-n}"
+
+# ---- Hugging Face token ----
+# Qwen3-0.6B is public and needs no token. Gated models need one: export HF_TOKEN in your shell
+# before scripts/01-install-platform.sh; do not write it into this file.
+
+# ---- Models: key -> Hugging Face repository and path on the shared volume ----
+model_info() {
+  case "$1" in
+    qwen) MODEL_ID="Qwen/Qwen3-0.6B"; MODEL_PATH="/fsx/models/qwen3-0.6b" ;;
+    *) echo "Unknown model: $1 (use qwen)" >&2; return 1 ;;
+  esac
+  export MODEL_ID MODEL_PATH
+}
+
+# Scenario names are the directory names under manifests/scenarios and the DynamoGraphDeployment names.
+SCENARIOS="qwen-vllm-agg qwen-vllm-disagg qwen-vllm-disagg-nvlink qwen-sglang-agg qwen-sglang-disagg qwen-sglang-disagg-nvlink"
+scenario_model() {
+  case "$1" in
+    qwen-*) echo qwen ;;
+    *) echo "Unknown scenario: $1 (use one of: $SCENARIOS)" >&2; return 1 ;;
+  esac
+}
+
+# kubectl and helm with the chosen context.
+k() { kubectl ${KUBE_CONTEXT:+--context "$KUBE_CONTEXT"} "$@"; }
+h() { helm ${KUBE_CONTEXT:+--kube-context "$KUBE_CONTEXT"} "$@"; }
+# Renders a scenario manifest; only these variables are replaced.
+render() { envsubst '$NAMESPACE $NODE_SELECTOR_KEY $NODE_SELECTOR_VALUE $PVC $VLLM_IMAGE $SGLANG_IMAGE $SGLANG_UCX_IMAGE $SGLANG_ATTENTION_BACKEND $UCX_PROTO_INFO' < "$1"; }

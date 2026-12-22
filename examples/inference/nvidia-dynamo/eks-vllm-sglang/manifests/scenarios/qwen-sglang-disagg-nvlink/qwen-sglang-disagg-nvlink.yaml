@@ -1,0 +1,194 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+# Qwen3-0.6B with SGLang, disaggregated, with the KV cache moving over NVLink: one prefill worker and one decode
+# worker, 1 GPU each. Same as qwen-sglang-disagg plus what UCX needs to use cuda_ipc between two pods:
+#   1. a ComputeDomain, and both workers claiming a channel of it (an IMEX channel). Needs the NVIDIA DRA driver
+#      with ComputeDomains (README, "Prerequisites");
+#   2. UCX_TLS with cuda_ipc, and UCX_CUDA_IPC_ENABLE_MNNVL=y for NVLink between instances;
+#   3. the workers' image: SGLANG_UCX_IMAGE, built from docker/sglang-ucx.Dockerfile. The UCX 1.23.0 under the NIXL
+#      of the stock sglang-runtime:1.7.1 reaches only the first CUDA allocation of an SGLang KV buffer over cuda_ipc.
+# runtimeVersionOverride: the operator needs it when the image tag is not a semantic version.
+# Rendered by scripts/03-deploy-scenario.sh (envsubst).
+apiVersion: resource.nvidia.com/v1beta1
+kind: ComputeDomain
+metadata:
+  name: qwen-sglang-disagg-nvlink-compute-domain
+  namespace: ${NAMESPACE}
+spec:
+  numNodes: 0
+  channel:
+    allocationMode: Single
+    resourceClaimTemplate:
+      name: qwen-sglang-disagg-nvlink-compute-domain-channel
+---
+apiVersion: nvidia.com/v1beta1
+kind: DynamoGraphDeployment
+metadata:
+  name: qwen-sglang-disagg-nvlink
+  namespace: ${NAMESPACE}
+spec:
+  backendFramework: sglang
+  components:
+  - name: Frontend
+    type: frontend
+    replicas: 1
+    podTemplate:
+      spec:
+        nodeSelector:
+          ${NODE_SELECTOR_KEY}: ${NODE_SELECTOR_VALUE}
+        containers:
+        - name: main
+          image: ${SGLANG_IMAGE}
+          env:
+          - { name: HF_HUB_OFFLINE, value: "1" }
+          volumeMounts:
+          - { name: fsx, mountPath: /fsx, readOnly: true }
+        volumes:
+        - name: fsx
+          persistentVolumeClaim: { claimName: ${PVC} }
+  - name: decode
+    type: decode
+    runtimeVersionOverride: "1.7.1"
+    replicas: 1
+    sharedMemorySize: 16Gi
+    podTemplate:
+      spec:
+        nodeSelector:
+          ${NODE_SELECTOR_KEY}: ${NODE_SELECTOR_VALUE}
+        resourceClaims:
+        - name: compute-domain-channel
+          resourceClaimTemplateName: qwen-sglang-disagg-nvlink-compute-domain-channel
+        containers:
+        - name: main
+          image: ${SGLANG_UCX_IMAGE}
+          workingDir: /workspace/examples/backends/sglang
+          command: ["python3", "-m", "dynamo.sglang"]
+          # Tolerant liveness probe, and the health check's canary requests off (DYN_HEALTH_CHECK_ENABLED below): the first
+          # generation compiles kernels, the canary then makes /live return 503 and the kubelet restarts the worker.
+          # NVIDIA's Vera Rubin SGLang recipe (recipes/inkling-2-mini/sglang/agg-vr in ai-dynamo/dynamo v1.7.1) does the same.
+          livenessProbe:
+            httpGet: { path: /live, port: 9090 }
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 60
+          args:
+          - --model-path
+          - /fsx/models/qwen3-0.6b
+          - --served-model-name
+          - Qwen/Qwen3-0.6B
+          - --page-size
+          - "16"
+          - --tp
+          - "1"
+          - --trust-remote-code
+          - --attention-backend
+          - ${SGLANG_ATTENTION_BACKEND}
+          - --disaggregation-mode
+          - decode
+          - --disaggregation-transfer-backend
+          - nixl
+          - --disaggregation-bootstrap-port
+          - "12345"
+          - --host
+          - 0.0.0.0
+          env:
+          - { name: HF_HUB_OFFLINE, value: "1" }
+          # For GPUs of sm_100 and newer Triton uses this ptxas; its default one in the image does not know Rubin (sm_107).
+          # Triton falls back to its default if the file is not there, and ignores the setting on older GPUs.
+          - { name: TRITON_PTXAS_BLACKWELL_PATH, value: /opt/sglang/lib/python3.12/site-packages/nvidia/cu13/bin/ptxas }
+          - { name: DYN_HEALTH_CHECK_ENABLED, value: "false" }
+          - { name: SGLANG_DISAGGREGATION_NIXL_BACKEND, value: "UCX" }
+          - { name: UCX_TLS, value: "cuda_copy,cuda_ipc,tcp" }
+          - { name: UCX_CUDA_IPC_ENABLE_MNNVL, value: "y" }
+          - { name: UCX_MEMTYPE_CACHE, value: "n" }
+          - { name: UCX_CUDA_COPY_DMABUF, value: "n" }
+          # y or used prints the transport UCX selects for each connection: cuda_ipc (NVLink) or tcp.
+          - { name: UCX_PROTO_INFO, value: "${UCX_PROTO_INFO}" }
+          securityContext:
+            runAsUser: 0
+            runAsGroup: 0
+            capabilities:
+              add: [IPC_LOCK, SYS_PTRACE]
+          resources:
+            claims:
+            - name: compute-domain-channel
+            limits:
+              nvidia.com/gpu: "1"
+          volumeMounts:
+          - { name: fsx, mountPath: /fsx, readOnly: true }
+        volumes:
+        - name: fsx
+          persistentVolumeClaim: { claimName: ${PVC} }
+  - name: prefill
+    type: prefill
+    runtimeVersionOverride: "1.7.1"
+    replicas: 1
+    sharedMemorySize: 16Gi
+    podTemplate:
+      spec:
+        nodeSelector:
+          ${NODE_SELECTOR_KEY}: ${NODE_SELECTOR_VALUE}
+        resourceClaims:
+        - name: compute-domain-channel
+          resourceClaimTemplateName: qwen-sglang-disagg-nvlink-compute-domain-channel
+        containers:
+        - name: main
+          image: ${SGLANG_UCX_IMAGE}
+          workingDir: /workspace/examples/backends/sglang
+          command: ["python3", "-m", "dynamo.sglang"]
+          # Tolerant liveness probe, and the health check's canary requests off (DYN_HEALTH_CHECK_ENABLED below): the first
+          # generation compiles kernels, the canary then makes /live return 503 and the kubelet restarts the worker.
+          # NVIDIA's Vera Rubin SGLang recipe (recipes/inkling-2-mini/sglang/agg-vr in ai-dynamo/dynamo v1.7.1) does the same.
+          livenessProbe:
+            httpGet: { path: /live, port: 9090 }
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 60
+          args:
+          - --model-path
+          - /fsx/models/qwen3-0.6b
+          - --served-model-name
+          - Qwen/Qwen3-0.6B
+          - --page-size
+          - "16"
+          - --tp
+          - "1"
+          - --trust-remote-code
+          - --attention-backend
+          - ${SGLANG_ATTENTION_BACKEND}
+          - --disaggregation-mode
+          - prefill
+          - --disaggregation-transfer-backend
+          - nixl
+          - --disaggregation-bootstrap-port
+          - "12345"
+          - --host
+          - 0.0.0.0
+          env:
+          - { name: HF_HUB_OFFLINE, value: "1" }
+          # For GPUs of sm_100 and newer Triton uses this ptxas; its default one in the image does not know Rubin (sm_107).
+          # Triton falls back to its default if the file is not there, and ignores the setting on older GPUs.
+          - { name: TRITON_PTXAS_BLACKWELL_PATH, value: /opt/sglang/lib/python3.12/site-packages/nvidia/cu13/bin/ptxas }
+          - { name: DYN_HEALTH_CHECK_ENABLED, value: "false" }
+          - { name: SGLANG_DISAGGREGATION_NIXL_BACKEND, value: "UCX" }
+          - { name: UCX_TLS, value: "cuda_copy,cuda_ipc,tcp" }
+          - { name: UCX_CUDA_IPC_ENABLE_MNNVL, value: "y" }
+          - { name: UCX_MEMTYPE_CACHE, value: "n" }
+          - { name: UCX_CUDA_COPY_DMABUF, value: "n" }
+          # y or used prints the transport UCX selects for each connection: cuda_ipc (NVLink) or tcp.
+          - { name: UCX_PROTO_INFO, value: "${UCX_PROTO_INFO}" }
+          securityContext:
+            runAsUser: 0
+            runAsGroup: 0
+            capabilities:
+              add: [IPC_LOCK, SYS_PTRACE]
+          resources:
+            claims:
+            - name: compute-domain-channel
+            limits:
+              nvidia.com/gpu: "1"
+          volumeMounts:
+          - { name: fsx, mountPath: /fsx, readOnly: true }
+        volumes:
+        - name: fsx
+          persistentVolumeClaim: { claimName: ${PVC} }

@@ -1,0 +1,47 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+# AIPerf load-generator Job. Applied by scripts/08-benchmark.sh via an explicit
+# allow-list so shell inside the container ($(seq ...), $c) is NOT touched:
+#   envsubst '$JOB $NAMESPACE $URL $CONCURRENCIES $MODEL $MODEL_PATH $PVC $ISL $OSL $REQUESTS $NODE_SELECTOR_KEY $NODE_SELECTOR_VALUE' | kubectl apply -f -
+# Uses the AIPerf command from the Dynamo 1.7.1 benchmarking guide.
+apiVersion: batch/v1
+kind: Job
+metadata: { name: ${JOB}, namespace: ${NAMESPACE} }
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 1800
+  template:
+    spec:
+      restartPolicy: Never
+      nodeSelector:
+        ${NODE_SELECTOR_KEY}: ${NODE_SELECTOR_VALUE}
+      containers:
+        - name: bench
+          image: python:3.12-slim
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -e
+              pip install -q aiperf==0.15.0
+              python3 - <<'PY'
+              import time, urllib.request
+              for _ in range(60):
+                  try:
+                      urllib.request.urlopen("${URL}/v1/models", timeout=5); print("endpoint up"); break
+                  except Exception:
+                      time.sleep(5)
+              PY
+              for c in $(echo "${CONCURRENCIES}" | tr ',' ' '); do
+                echo "=== concurrency $c"
+                aiperf profile --model "${MODEL}" --url "${URL}" --endpoint-type chat --streaming \
+                  --tokenizer "${MODEL_PATH}" \
+                  --concurrency "$c" --request-count ${REQUESTS} \
+                  --synthetic-input-tokens-mean ${ISL} --output-tokens-mean ${OSL} 2>&1
+              done
+              echo BENCH_DONE
+          env:
+            # The tokenizer is read from the shared volume: gated repos cannot be fetched without a token.
+            - { name: HF_HUB_OFFLINE, value: "1" }
+          resources: { requests: { cpu: "8", memory: "16Gi" } }
+          volumeMounts: [{ name: fsx, mountPath: /fsx, readOnly: true }]
+      volumes: [{ name: fsx, persistentVolumeClaim: { claimName: ${PVC} } }]

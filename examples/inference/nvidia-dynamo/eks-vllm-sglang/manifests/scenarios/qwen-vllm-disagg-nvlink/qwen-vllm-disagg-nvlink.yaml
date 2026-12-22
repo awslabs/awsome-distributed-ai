@@ -1,0 +1,152 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+# Qwen3-0.6B with vLLM, disaggregated, with the KV cache moving over NVLink: one prefill worker and one decode
+# worker, 1 GPU each. Same as qwen-vllm-disagg plus what UCX needs to use cuda_ipc between two pods:
+#   1. a ComputeDomain, and both workers claiming a channel of it (an IMEX channel). Needs the NVIDIA DRA driver
+#      with ComputeDomains (README, "Prerequisites");
+#   2. UCX_TLS with cuda_ipc, and UCX_CUDA_IPC_ENABLE_MNNVL=y for NVLink between instances;
+#   3. --block-size 2048 and kv_buffer_device cuda, so that the pieces vLLM transfers are GPU memory and large.
+# The UCX settings follow NVIDIA's Vera Rubin recipe recipes/mistral-large-4/vllm/disagg-vr-agentic in
+# ai-dynamo/dynamo v1.7.1. See the README for the layouts this was tested in.
+# Rendered by scripts/03-deploy-scenario.sh (envsubst).
+apiVersion: resource.nvidia.com/v1beta1
+kind: ComputeDomain
+metadata:
+  name: qwen-vllm-disagg-nvlink-compute-domain
+  namespace: ${NAMESPACE}
+spec:
+  numNodes: 0
+  channel:
+    allocationMode: Single
+    resourceClaimTemplate:
+      name: qwen-vllm-disagg-nvlink-compute-domain-channel
+---
+apiVersion: nvidia.com/v1beta1
+kind: DynamoGraphDeployment
+metadata:
+  name: qwen-vllm-disagg-nvlink
+  namespace: ${NAMESPACE}
+spec:
+  backendFramework: vllm
+  components:
+  - name: Frontend
+    type: frontend
+    replicas: 1
+    podTemplate:
+      spec:
+        nodeSelector:
+          ${NODE_SELECTOR_KEY}: ${NODE_SELECTOR_VALUE}
+        containers:
+        - name: main
+          image: ${VLLM_IMAGE}
+          env:
+          - { name: HF_HUB_OFFLINE, value: "1" }
+          volumeMounts:
+          - { name: fsx, mountPath: /fsx, readOnly: true }
+        volumes:
+        - name: fsx
+          persistentVolumeClaim: { claimName: ${PVC} }
+  - name: prefill
+    type: prefill
+    replicas: 1
+    sharedMemorySize: 16Gi
+    podTemplate:
+      spec:
+        nodeSelector:
+          ${NODE_SELECTOR_KEY}: ${NODE_SELECTOR_VALUE}
+        resourceClaims:
+        - name: compute-domain-channel
+          resourceClaimTemplateName: qwen-vllm-disagg-nvlink-compute-domain-channel
+        containers:
+        - name: main
+          image: ${VLLM_IMAGE}
+          workingDir: /workspace/examples/backends/vllm
+          command: ["python3", "-m", "dynamo.vllm"]
+          args:
+          - --model
+          - /fsx/models/qwen3-0.6b
+          - --served-model-name
+          - Qwen/Qwen3-0.6B
+          # Larger KV blocks give fewer, larger pieces per transfer; vLLM's default is 16.
+          - --block-size
+          - "2048"
+          - --disaggregation-mode
+          - prefill
+          - --kv-transfer-config
+          - '{"kv_connector":"NixlConnector","kv_role":"kv_producer","kv_buffer_device":"cuda","kv_connector_extra_config":{"backends":["UCX"]}}'
+          env:
+          - { name: HF_HUB_OFFLINE, value: "1" }
+          - { name: UCX_TLS, value: "cuda_copy,cuda_ipc,tcp" }
+          - { name: UCX_CUDA_IPC_ENABLE_MNNVL, value: "y" }
+          - { name: UCX_MEMTYPE_CACHE, value: "n" }
+          - { name: UCX_CUDA_COPY_DMABUF, value: "n" }
+          - { name: UCX_NET_DEVICES, value: "all" }
+          # y prints the transport UCX selects for each connection: cuda_ipc (NVLink) or tcp.
+          - { name: UCX_PROTO_INFO, value: "${UCX_PROTO_INFO}" }
+          securityContext:
+            runAsUser: 0
+            runAsGroup: 0
+            capabilities:
+              add: [IPC_LOCK, SYS_PTRACE]
+          resources:
+            claims:
+            - name: compute-domain-channel
+            limits:
+              nvidia.com/gpu: "1"
+          volumeMounts:
+          - { name: fsx, mountPath: /fsx, readOnly: true }
+        volumes:
+        - name: fsx
+          persistentVolumeClaim: { claimName: ${PVC} }
+  - name: decode
+    type: decode
+    replicas: 1
+    sharedMemorySize: 16Gi
+    podTemplate:
+      spec:
+        nodeSelector:
+          ${NODE_SELECTOR_KEY}: ${NODE_SELECTOR_VALUE}
+        resourceClaims:
+        - name: compute-domain-channel
+          resourceClaimTemplateName: qwen-vllm-disagg-nvlink-compute-domain-channel
+        containers:
+        - name: main
+          image: ${VLLM_IMAGE}
+          workingDir: /workspace/examples/backends/vllm
+          command: ["python3", "-m", "dynamo.vllm"]
+          args:
+          - --model
+          - /fsx/models/qwen3-0.6b
+          - --served-model-name
+          - Qwen/Qwen3-0.6B
+          # Larger KV blocks give fewer, larger pieces per transfer; vLLM's default is 16.
+          - --block-size
+          - "2048"
+          - --disaggregation-mode
+          - decode
+          - --kv-transfer-config
+          - '{"kv_connector":"NixlConnector","kv_role":"kv_consumer","kv_buffer_device":"cuda","kv_connector_extra_config":{"backends":["UCX"]}}'
+          env:
+          - { name: HF_HUB_OFFLINE, value: "1" }
+          - { name: UCX_TLS, value: "cuda_copy,cuda_ipc,tcp" }
+          - { name: UCX_CUDA_IPC_ENABLE_MNNVL, value: "y" }
+          - { name: UCX_MEMTYPE_CACHE, value: "n" }
+          - { name: UCX_CUDA_COPY_DMABUF, value: "n" }
+          - { name: UCX_NET_DEVICES, value: "all" }
+          # y prints the transport UCX selects for each connection: cuda_ipc (NVLink) or tcp.
+          - { name: UCX_PROTO_INFO, value: "${UCX_PROTO_INFO}" }
+          securityContext:
+            runAsUser: 0
+            runAsGroup: 0
+            capabilities:
+              add: [IPC_LOCK, SYS_PTRACE]
+          resources:
+            claims:
+            - name: compute-domain-channel
+            limits:
+              nvidia.com/gpu: "1"
+          volumeMounts:
+          - { name: fsx, mountPath: /fsx, readOnly: true }
+        volumes:
+        - name: fsx
+          persistentVolumeClaim: { claimName: ${PVC} }

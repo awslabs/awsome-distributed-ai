@@ -1,0 +1,23 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# Helm values for the dynamo-platform chart, version 1.7.1.
+# Dynamo 1.7.1 does not need etcd or NATS: discovery uses the Kubernetes API and the request and
+# event planes use TCP and ZMQ. So the platform needs no persistent volumes.
+global:
+  etcd:
+    install: false
+  nats:
+    install: false
+  # Grove and the KAI scheduler are only needed for `multinode:` components, where one worker
+  # spans several nodes. The scenarios here use one node per worker.
+  grove:
+    install: false
+    enabled: false
+  kai-scheduler:
+    install: false
+    enabled: false
+
+dynamo-operator:
+  enabled: true
+  discoveryBackend: "kubernetes"
