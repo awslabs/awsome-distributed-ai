@@ -72,10 +72,21 @@ def run_postprocess(rate_dirs, output, **kwargs):
     return run_main(postprocess.main, rate_dir_argv(rate_dirs, output, **kwargs))
 
 
+# AIPerf's goodput for each captured case: its count of successful calls,
+# since every successful record meets the case's (absent) objectives.
+GOODPUT = {"ok": 3.0, "failures": 3.0, "cancelled": 2.0, "other": 2.0}
+
+
 def copy_case(case, dest):
-    """Copy a captured fixture case into `dest` so a test can edit it
-    without touching the checked-in fixture."""
-    shutil.copytree(FIXTURES / case, dest)
+    """Lay out one rate of a captured fixture case in `dest`, as
+    aiperf-job.yaml does, so a test can edit it without touching the
+    checked-in fixture: the captured records, AIPerf's run summary with the
+    two fields postprocess.py reads, and AIPerf's exit status 0."""
+    (dest / "aiperf").mkdir(parents=True)
+    shutil.copy(FIXTURES / case / "aiperf" / "profile_export.jsonl", dest / "aiperf")
+    (dest / "aiperf" / "profile_export_aiperf.json").write_text(json.dumps(
+        {"aiperf_version": PINNED_VERSION, "goodput": {"unit": "requests/sec", "avg": GOODPUT[case]}}))
+    (dest / "exit-code").write_text("0\n")
     return dest
 
 
@@ -94,7 +105,7 @@ class FixtureCaseTests(unittest.TestCase):
     def _run(self, case):
         with tempfile.TemporaryDirectory() as d:
             out = Path(d) / "postprocess.json"
-            status, stdout, _stderr = run_postprocess([("1", str(FIXTURES / case))], out)
+            status, stdout, _stderr = run_postprocess([("1", str(copy_case(case, Path(d) / "case")))], out)
             doc = json.loads(out.read_text())
             rate = doc["rates"]["1"]
         return status, stdout, doc, rate
@@ -387,7 +398,7 @@ class GoodputTests(unittest.TestCase):
     def test_goodput_is_read_from_the_summarys_avg_field(self):
         with tempfile.TemporaryDirectory() as d:
             out = Path(d) / "postprocess.json"
-            status, _stdout, _stderr = run_postprocess([("1", str(FIXTURES / "ok"))], out)
+            status, _stdout, _stderr = run_postprocess([("1", str(copy_case("ok", Path(d) / "case")))], out)
             rate = json.loads(out.read_text())["rates"]["1"]
         self.assertEqual(status, 0)
         self.assertEqual(rate["aiperf_goodput"], 3.0)
@@ -557,7 +568,7 @@ class DistinctPromptsTests(unittest.TestCase):
     def test_records_counts_every_record_including_warmup(self):
         with tempfile.TemporaryDirectory() as d:
             out = Path(d) / "postprocess.json"
-            status, _stdout, _stderr = run_postprocess([("1", str(FIXTURES / "ok"))], out)
+            status, _stdout, _stderr = run_postprocess([("1", str(copy_case("ok", Path(d) / "case")))], out)
             rate = json.loads(out.read_text())["rates"]["1"]
         self.assertEqual(status, 0)
         self.assertEqual(rate["calls"], 3, "calls is still profiling-only, unaffected by this change")
@@ -616,7 +627,7 @@ class DistinctPromptsTests(unittest.TestCase):
     def test_all_distinct_conversation_ids_including_the_warmups_do_not_trigger_prompts_repeated(self):
         with tempfile.TemporaryDirectory() as d:
             out = Path(d) / "postprocess.json"
-            status, _stdout, _stderr = run_postprocess([("1", str(FIXTURES / "ok"))], out)
+            status, _stdout, _stderr = run_postprocess([("1", str(copy_case("ok", Path(d) / "case")))], out)
             rate = json.loads(out.read_text())["rates"]["1"]
         self.assertEqual(status, 0)
         self.assertEqual(rate["distinct_prompts"], rate["records"])
@@ -631,7 +642,7 @@ class OfferedExpectedTests(unittest.TestCase):
     def _run(self, rate_label, duration_s):
         with tempfile.TemporaryDirectory() as d:
             out = Path(d) / "postprocess.json"
-            status, _stdout, _stderr = run_postprocess([(rate_label, str(FIXTURES / "ok"))], out, duration_s=duration_s)
+            status, _stdout, _stderr = run_postprocess([(rate_label, str(copy_case("ok", Path(d) / "case")))], out, duration_s=duration_s)
             rate = json.loads(out.read_text())["rates"][rate_label]
         return status, rate
 
