@@ -14,6 +14,7 @@ SPDX-License-Identifier: MIT-0
 | [`kimi2.6-h200-1p1d`](./kimi2.6-h200-1p1d) | 2× H200 nodes | Node-level 1P1D — prefill + decode StatefulSets, NIXL over EFA | Custom ECR build from [`Dockerfile.efa`](./Dockerfile.efa) (lmsysorg/sglang:v0.5.12.post1-cu130 + EFA layer), inter-node RDMA enabled |
 | [`dsv4pro-b300-single-node`](./dsv4pro-b300-single-node) | 1× B300 (8 GPU) | Unified (non-PD) baseline | `lmsysorg/sglang:v0.5.12.post1-cu130`, no inter-node RDMA support |
 | [`glm5.2-b300-tp2-dp4`](./glm5.2-b300-tp2-dp4) | 1× B300 (8 GPU) | 4× independent tp=2 engines behind an SGLang router (cache-aware LB, cluster-level dp=4) | `lmsysorg/sglang@sha256:bafcd0…` (the `dev-glm52-nvfp4` tag pinned by digest — GLM-5.2 NVFP4 support not yet in a tagged release) |
+| [`ergo-b200`](./ergo-b200) | 1–4× `p6-b200.48xlarge` | Amazon Ergo aggregated or prefill/decode (TP 4 or 8 per engine), with the layouts its support matrix lists checked on 1 to 4 nodes, behind sgl-router with Kubernetes service discovery; KV over NIXL/LIBFABRIC on EFA, and an in-cluster measurement with NVIDIA AIPerf | Custom ECR build from the shared [`Dockerfile.efa`](./Dockerfile.efa) on `lmsysorg/sglang:ergo` pinned by digest |
 | [`dsv41flash-pd-autodiscovery`](./dsv41flash-pd-autodiscovery) | 1–2× B200 (8 GPU); accepts B300 node labels, verified on B200 so far | DeepSeek-V4.1-Flash PD as one engine per pod (tp=2 each), prefill and decode scaled independently behind an SGLang router with Kubernetes service discovery. Two KV transports, measured equivalent: **pd-rdma** (default) — NIXL/LIBFABRIC on EFA, same node or across nodes; **pd-nvlink** — NIXL/UCX over CUDA IPC, same node only | Custom ECR build from the shared [`Dockerfile.efa`](./Dockerfile.efa) on `lmsysorg/sglang@sha256:e56358…` (the `dev-dsv41` tag pinned by digest — DeepSeek-V4.1 support not yet in a tagged release) |
 
 For the kernel-level DeepEP-on-EFA dispatch/combine benchmarks (Slurm and EKS
@@ -46,7 +47,7 @@ ECR, printing the image URI on the last line:
 
 Set that URI as `<YOUR_ECR_IMAGE>` in the sample's manifest. Single-node samples run the upstream image directly and don't need this build.
 Samples that need a different SGLang build pass `BASE_IMAGE`, `EFA_VERSION` and `ALGORITHM_NAME` (the ECR repository) through the
-environment; the defaults build the image above. The DeepSeek-V4.1 sample's README gives its values.
+environment; the defaults build the image above. The DeepSeek-V4.1 sample's README gives its values. `NIXL_VERSION` reinstalls `nixl` and `nixl-cu13` at that version (empty, the default, keeps the base image's own NIXL), `IMAGE_TAG` sets the pushed tag (default: a timestamp), and `AWS_REGION` picks the ECR region (default: `AWS_DEFAULT_REGION`, then the profile's region).
 The image sets `NCCL_NET_PLUGIN=ofi`, so NCCL loads the aws-ofi-nccl plugin whichever package the EFA installer chose (installer 1.42.0 and later, whose aws-ofi-nccl ships `libnccl-net-ofi.so`); `build-image.sh` runs the built image once and exits without pushing if the variable is not `ofi` or `libnccl-net-ofi.so` does not load.
 
 ### Pre-stage model weights

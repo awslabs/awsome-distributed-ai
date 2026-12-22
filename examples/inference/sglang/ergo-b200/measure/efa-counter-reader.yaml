@@ -1,0 +1,72 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# Read-only window onto the EFA hardware counters of each GPU node, for
+# verify_transport.py --counter-selector app=efa-counter-reader.
+#
+# Why a separate pod: the kernel publishes an RDMA device's hw_counters
+# (rdma_write_bytes, rdma_read_bytes, ...) only in the host network
+# namespace. An engine pod on the pod network sees the EFA device but not its
+# counters, so the counters are read from a pod with hostNetwork instead. It
+# runs as a non-root user under the runtime's default seccomp profile, asks
+# for no capabilities, mounts nothing and
+# requests no GPU or EFA device; it only sleeps until verify_transport.py
+# execs a short Python reader into it.
+#
+# ../4.measure.sh renders and applies it for a pd layout, and deletes it after the run,
+# waiting until its pods are gone before it releases the run lock.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: efa-counter-reader
+  labels:
+    app: efa-counter-reader
+spec:
+  selector:
+    matchLabels:
+      app: efa-counter-reader
+  template:
+    metadata:
+      labels:
+        app: efa-counter-reader
+    spec:
+      hostNetwork: true
+      automountServiceAccountToken: false
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: node.kubernetes.io/instance-type
+                operator: In
+                values:
+                - ${INSTANCE_TYPE}
+                - ml.${INSTANCE_TYPE}
+              # NODE_NAME_EXPR: empty, or a kubernetes.io/hostname expression
+              # that keeps the pods on the nodes named in NODE_NAMES.
+              ${NODE_NAME_EXPR}
+      # TOLERATIONS: a YAML flow list, at least the nvidia.com/gpu taint.
+      tolerations: ${TOLERATIONS}
+      # sleep ignores SIGTERM and holds nothing to flush, so a deleted reader
+      # stops within a second instead of the default 30.
+      terminationGracePeriodSeconds: 1
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+      containers:
+      - name: reader
+        image: python:3.12.12-slim-bookworm@sha256:593bd06efe90efa80dc4eee3948be7c0fde4134606dd40d8dd8dbcade98e669c
+        command: ["sleep", "infinity"]
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          seccompProfile:
+            type: RuntimeDefault
+          capabilities:
+            drop: ["ALL"]
+        resources:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+          limits:
+            memory: 128Mi
