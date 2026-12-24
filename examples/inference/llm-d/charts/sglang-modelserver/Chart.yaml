@@ -1,0 +1,8 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+apiVersion: v2
+name: sglang-modelserver
+description: SGLang model-server replicas for an llm-d InferencePool, plus an optional benchmark client pod
+type: application
+version: 0.1.0
+appVersion: "v0.5.22"

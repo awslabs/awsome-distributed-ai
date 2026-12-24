@@ -1,0 +1,21 @@
+{{- if .Values.bench.enabled }}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ .Release.Name }}-bench
+  namespace: {{ .Release.Namespace }}
+spec:
+  {{- include "sglang-modelserver.scheduling" . | nindent 2 }}
+  restartPolicy: Never
+  containers:
+  - name: bench
+    image: {{ .Values.image }}
+    command: ["sleep", "infinity"]
+    env:
+    - {name: HF_HOME, value: /nvme/huggingface}
+    - {name: NVIDIA_VISIBLE_DEVICES, value: "void"}   # no GPU access
+    resources:
+      {{- toYaml .Values.bench.resources | nindent 6 }}
+    volumeMounts: [{name: nvme, mountPath: /nvme}]
+  volumes: [{name: nvme, hostPath: {path: {{ include "sglang-modelserver.nvmeHostPath" . | quote }}, type: Directory}}]
+{{- end }}
