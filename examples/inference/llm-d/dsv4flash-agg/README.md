@@ -146,7 +146,7 @@ Monitoring uses the [EKS managed observability](../../../../observability/promet
    - New stack with `deploy-obs.sh`: answer `y` to "Scrape SGLang metrics" and "Scrape llm-d router (EPP) metrics".
    - Manual install, or a stack that is already running: follow [step 6](../../../../observability/prometheus-grafana/eks-managed-observability/README.md#6-deploy-adot-collector) with its "DCGM + SGLang + llm-d router (EPP)" `SCRAPE_CONFIGS` line.
 
-   The `llmd-epp` job sends no token, so it relies on [`router/values.yaml`](./router/values.yaml) setting `monitoring.prometheus.auth.enabled: false`, which makes EPP serve `/metrics` without auth.
+   The `llmd-epp` job sends no token, so it relies on [`router/values.yaml`](./router/values.yaml) setting `monitoring.prometheus.auth.enabled: false`, which makes EPP serve `/metrics` without auth. Because pprof shares that listener, the same file also sets `epp.flags.enable-pprof: false`.
 
 2. In Amazon Managed Grafana, add the AMP data source as in [step 8](../../../../observability/prometheus-grafana/eks-managed-observability/README.md#8-configure-amazon-managed-grafana). Then go to **Dashboards** → **New** → **Import**, upload [`monitoring/dashboard.json`](./monitoring/dashboard.json), select that data source, and pick the namespace (default `dsv4flash-llmd`). With flow control on, import [`monitoring/dashboard_flow_control.json`](./monitoring/dashboard_flow_control.json) the same way.
 
@@ -154,7 +154,7 @@ If panels show no data, check in Grafana Explore that `up{job=~"sglang|epp", nam
 
 ## Flow control and priority (Optional)
 
-With llm-d's flow control on, EPP holds requests once the pool is saturated and releases them by priority as slots free up, instead of letting the backlog form in SGLang's queues. The overlay defines three tiers and admits up to 128 in-flight requests per replica. How it works and why each value was chosen are in [Flow control overlay](./router/README.md#flow-control-overlay).
+With llm-d's flow control on, EPP holds requests once the pool is saturated and releases them by priority as slots free up, instead of letting the backlog form in SGLang's queues. The overlay defines three tiers and queues new requests once the pool holds ready replicas × 128 in flight (512 with 4 replicas). How it works and why each value was chosen are in [Flow control overlay](./router/README.md#flow-control-overlay).
 
 | `x-llm-d-inference-objective` | Priority |
 | --- | --- |

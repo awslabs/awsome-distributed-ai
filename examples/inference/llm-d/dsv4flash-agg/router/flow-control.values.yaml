@@ -32,8 +32,10 @@ router:
         - type: fcfs-ordering-policy
         - type: concurrency-detector
           parameters:
-            # Per-replica in-flight limit; above it requests wait in the EPP. Set for the
-            # bench_serving workload in README.md#verifying-flow-control, not for AgentX.
+            # Admission capacity per ready replica: EPP queues new requests once the pool holds
+            # ready replicas x 128 in flight (512 with 4). EPP also adds this detector as the last
+            # scheduling filter: it skips a replica at 128 unless every replica prefix affinity left is at 128.
+            # Set for the bench_serving workload in README.md#verifying-flow-control, not for AgentX.
             maxConcurrency: 128
             concurrencyMode: requests
         schedulingProfiles:
