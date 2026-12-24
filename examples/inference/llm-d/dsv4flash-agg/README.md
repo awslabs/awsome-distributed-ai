@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT-0
 
 # DeepSeek-V4-Flash on SGLang behind the llm-d router, aggregated (B200, EKS)
 
-This sample runs four aggregated SGLang replicas, each doing both prefill and decode, of `deepseek-ai/DeepSeek-V4-Flash-0731` (`tp=2` each, DSpark speculative decoding) on one `p6-b200.48xlarge`. They sit behind the [llm-d](https://github.com/llm-d/llm-d) router configured as in the v1.0.0 [`optimized-baseline`](https://github.com/llm-d/llm-d/tree/v1.0.0/guides/optimized-baseline) guide. An `InferencePool` selects the replicas by label, and the Endpoint Picker (EPP) picks a replica for every request by prefix-cache affinity and token load. Pods join the pool when they turn Ready and leave when they stop being Ready, so scaling needs no router change.
+This sample runs four aggregated SGLang replicas, each doing both prefill and decode, of `deepseek-ai/DeepSeek-V4-Flash-0731` (`tp=2` each, DSpark speculative decoding) on one `p6-b200.48xlarge`. They sit behind the [llm-d](https://github.com/llm-d/llm-d) router configured as in the v1.0.0 [`optimized-baseline`](https://github.com/llm-d/llm-d/tree/v1.0.0/guides/optimized-baseline) guide, in [Standalone Mode](../README.md#standalone-mode). The Endpoint Picker (EPP) picks a replica for every request by prefix-cache affinity and token load.
 
 The sample shows two llm-d router features on aggregated SGLang: prefix-cache affinity with token-load scoring, and optional [flow control with priority bands](#flow-control-and-priority-optional).
 
@@ -29,9 +29,8 @@ flowchart LR
 
 | Path | What it is | Details |
 | --- | --- | --- |
-| [`modelserver/`](./modelserver) | Helm chart for the SGLang replicas and an optional AIPerf client pod | [`values.yaml`](./modelserver/values.yaml) comments |
-| [`router/`](./router) | Values for the llm-d `llm-d-router-standalone` chart: two verbatim upstream files, this sample's overrides, and the optional flow-control overlay | [`router/README.md`](./router/README.md) |
-| [`monitoring/`](./monitoring) | Grafana dashboards (serving, flow control) for the EKS managed observability stack | [Monitoring](#monitoring-optional) |
+| [`modelserver.values.yaml`](./modelserver.values.yaml) | Values for the shared [`sglang-modelserver`](../charts/sglang-modelserver) chart: model, `tp`, engine flags, instance types, resources | Comments in the file |
+| [`router/`](./router) | This sample's overrides for the `llm-d-router-standalone` chart, and the optional flow-control overlay | [`router/README.md`](./router/README.md) |
 
 ## Prerequisites
 
@@ -40,10 +39,11 @@ flowchart LR
 - Local NVMe for the 156 GB of weights: `/opt/dlami/nvme` on HyperPod, or `/mnt/k8s-disks/0` on self-managed EKS after `/usr/bin/setup-local-disks raid0 --no-bind-mounts` on the node.
 - About 8 CPU free for the router pod (it tolerates the GPU node).
 
-Pre-stage the weights (on self-managed EKS, set the DaemonSet `hostPath` to `/mnt/k8s-disks/0`):
+Pre-stage the weights. On self-managed EKS, first change the `nvme` volume's `hostPath` in `../../sglang/download-model-daemonset.yaml` from `/opt/dlami/nvme` to `/mnt/k8s-disks/0` (the script applies that file as is):
 
 ```bash
 cd examples/inference/llm-d/dsv4flash-agg
+sed -i 's#path: /opt/dlami/nvme#path: /mnt/k8s-disks/0#' ../../sglang/download-model-daemonset.yaml   # self-managed EKS only
 ../../sglang/download-model.sh deepseek-ai/DeepSeek-V4-Flash-0731 p6-b200.48xlarge
 kubectl logs -f -l app=model-downloader     # wait for "Download complete!"
 kubectl delete daemonset model-downloader
@@ -56,32 +56,29 @@ Run from this directory:
 ```bash
 export NS=dsv4flash-llmd
 export NVME_HOST_PATH=/mnt/k8s-disks/0     # /opt/dlami/nvme on HyperPod
+export LLMD=https://raw.githubusercontent.com/llm-d/llm-d/v1.0.0/guides
 ```
 
-1. Install the `InferencePool` CRD (Gateway API Inference Extension v1.6.2):
-
-   ```bash
-   kubectl apply -f https://github.com/kubernetes-sigs/gateway-api-inference-extension/releases/download/v1.6.2/v1-manifests.yaml
-   ```
+1. Install the `InferencePool` CRD as in [CRDs](../README.md#crds).
 
 2. Install the SGLang model servers:
 
    ```bash
-   helm upgrade --install dsv4flash-sglang ./modelserver -n $NS --create-namespace \
-     --set nvmeHostPath=$NVME_HOST_PATH
+   helm upgrade --install dsv4flash-sglang ../charts/sglang-modelserver -n $NS --create-namespace \
+     -f modelserver.values.yaml --set nvmeHostPath=$NVME_HOST_PATH
    ```
 
-3. Install the llm-d router:
+3. Install the llm-d router, with the two upstream values files read by URL ([Values layering](../README.md#values-layering)):
 
    ```bash
    helm upgrade --install dsv4flash-router oci://ghcr.io/llm-d/charts/llm-d-router-standalone \
      --version v1.0.0 -n $NS \
-     -f router/upstream/base.values.yaml \
-     -f router/upstream/optimized-baseline.values.yaml \
+     -f $LLMD/recipes/router/base.values.yaml \
+     -f $LLMD/optimized-baseline/router/optimized-baseline.values.yaml \
      -f router/values.yaml
    ```
 
-4. Wait for the replicas (cold start ~12 min, warm restart ~3 min):
+4. Wait for the replicas (about 22 min on a fresh node, including the image pull and an empty JIT cache; about 3 min on a warm restart):
 
    ```bash
    kubectl -n $NS rollout status deploy/dsv4flash-sglang --timeout=45m
@@ -105,27 +102,47 @@ curl -s localhost:8080/v1/chat/completions -H 'Content-Type: application/json' -
 
 Repeating a long prompt should show `usage.prompt_tokens_details.cached_tokens` covering almost all of it from the second request on (prefix affinity).
 
-## Benchmark
+## Flow control and priority (Optional)
 
-Run a 300 s AIPerf AgentX smoke test at c=64 from the client pod:
+The overlay turns on [flow control](../README.md#flow-control) with three tiers, and queues new requests once the pool holds ready replicas × 128 in flight (512 with 4 replicas). Why each value was chosen is in [Flow control overlay](./router/README.md#flow-control-overlay).
 
-```bash
-helm upgrade dsv4flash-sglang ./modelserver -n $NS --reuse-values --set bench.enabled=true   # launch bench pod, replicas untouched
-kubectl -n $NS logs -f dsv4flash-sglang-bench      # wait for "aiperf ready"
+| `x-llm-d-inference-objective` | Priority |
+| --- | --- |
+| `premium` | 100 |
+| `standard`, or no header | 0 |
+| `best-effort` | -10 |
 
-kubectl -n $NS exec dsv4flash-sglang-bench -- bash -c '
-  export AIPERF_DATASET_CONFIGURATION_TIMEOUT=3600 AIPERF_SERVICE_PROFILE_CONFIGURE_TIMEOUT=3600 \
-         AIPERF_HTTP_KEEPALIVE_TIMEOUT=30 AIPERF_HTTP_TCP_USER_TIMEOUT=900000
-  cd /nvme && /opt/aiperf/bin/aiperf profile \
-    --scenario inferencex-agentx-mvp \
-    --url http://dsv4flash-router-epp.dsv4flash-llmd.svc.cluster.local:80 \
-    --model deepseek-ai/DeepSeek-V4-Flash-0731 --tokenizer deepseek-ai/DeepSeek-V4-Flash-0731 \
-    --endpoint-type chat --public-dataset semianalysis_cc_traces_weka_062126_256k \
-    --concurrency 64 --benchmark-duration 300 --unsafe-override \
-    --random-seed 42 --use-server-token-count --artifact-dir /nvme/aiperf-results/c64'
-```
+1. Install the `InferenceObjective` CRD as in [CRDs](../README.md#crds).
 
-Each run starts with a ~10-minute warmup. Use `--benchmark-duration 1800` without `--unsafe-override` for comparable numbers. AIPerf's server-metrics export is unreliable behind the router (it logs `counter reset`), so use its client-side table and the dashboard. Keep `AIPERF_HTTP_KEEPALIVE_TIMEOUT` below every idle timeout on the path, or requests fail with `ECONNRESET`. Remove the pod with `--set bench.enabled=false`.
+2. Re-run [Deploy](#deploy) step 3 with the overlay added last:
+
+   ```bash
+   helm upgrade --install dsv4flash-router oci://ghcr.io/llm-d/charts/llm-d-router-standalone \
+     --version v1.0.0 -n $NS \
+     -f $LLMD/recipes/router/base.values.yaml \
+     -f $LLMD/optimized-baseline/router/optimized-baseline.values.yaml \
+     -f router/values.yaml \
+     -f router/flow-control.values.yaml
+   ```
+
+3. Check that it is on, and send a premium request for tenant `tenant-a`:
+
+   ```bash
+   kubectl -n $NS logs deploy/dsv4flash-router-epp -c epp | grep 'Initializing Flow Control layer'
+   kubectl -n $NS get inferenceobjectives    # premium, standard, best-effort
+
+   kill %1 2>/dev/null   # stop the port-forward from Verify; the upgrade replaced the EPP pod
+   kubectl -n $NS port-forward svc/dsv4flash-router-epp 8080:80 &
+   curl -s localhost:8080/v1/chat/completions -H 'Content-Type: application/json' \
+     -H 'x-llm-d-inference-objective: premium' -H 'x-llm-d-inference-fairness-id: tenant-a' \
+     -d '{"model": "deepseek-ai/DeepSeek-V4-Flash-0731", "messages": [{"role": "user", "content": "Hi"}], "max_tokens": 16}'
+   ```
+
+Requests queue only above 512 in flight. To see priority in effect, follow [Verifying flow control](./router/README.md#verifying-flow-control), and start it before step 1: its baseline run needs flow control off. Its [Reference results](./router/README.md#reference-results) are from one run on this node. To turn flow control off, re-run [Deploy](#deploy) step 3 as written, without the overlay.
+
+## Scaling (Optional)
+
+`helm upgrade dsv4flash-sglang ../charts/sglang-modelserver -n $NS --reuse-values --set replicas=N`. Pods join or leave the pool by readiness, with no router change. Prefer this over `kubectl scale`, which the next `helm upgrade` resets.
 
 ## Cleanup
 
@@ -137,65 +154,6 @@ kubectl delete namespace $NS
 # kubectl delete -f https://github.com/kubernetes-sigs/gateway-api-inference-extension/releases/download/v1.6.2/v1-manifests.yaml
 # kubectl delete -f https://github.com/llm-d/llm-d-router/releases/download/v1.0.0/manifests.yaml   # if installed for flow control
 ```
-
-## Monitoring (Optional)
-
-Monitoring uses the [EKS managed observability](../../../../observability/prometheus-grafana/eks-managed-observability) stack (ADOT collector → Amazon Managed Service for Prometheus → Amazon Managed Grafana). Each panel's description in Grafana says what to look for.
-
-1. Collect the `dcgm-exporter`, `sglang`, and `llmd-epp` scrape jobs:
-   - New stack with `deploy-obs.sh`: answer `y` to "Scrape SGLang metrics" and "Scrape llm-d router (EPP) metrics".
-   - Manual install, or a stack that is already running: follow [step 6](../../../../observability/prometheus-grafana/eks-managed-observability/README.md#6-deploy-adot-collector) with its "DCGM + SGLang + llm-d router (EPP)" `SCRAPE_CONFIGS` line.
-
-   The `llmd-epp` job sends no token, so it relies on [`router/values.yaml`](./router/values.yaml) setting `monitoring.prometheus.auth.enabled: false`, which makes EPP serve `/metrics` without auth. Because pprof shares that listener, the same file also sets `epp.flags.enable-pprof: false`.
-
-2. In Amazon Managed Grafana, add the AMP data source as in [step 8](../../../../observability/prometheus-grafana/eks-managed-observability/README.md#8-configure-amazon-managed-grafana). Then go to **Dashboards** → **New** → **Import**, upload [`monitoring/dashboard.json`](./monitoring/dashboard.json), select that data source, and pick the namespace (default `dsv4flash-llmd`). With flow control on, import [`monitoring/dashboard_flow_control.json`](./monitoring/dashboard_flow_control.json) the same way.
-
-If panels show no data, check in Grafana Explore that `up{job=~"sglang|epp", namespace="dsv4flash-llmd"}` returns 5 series (4 replicas + EPP) with value 1.
-
-## Flow control and priority (Optional)
-
-With llm-d's flow control on, EPP holds requests once the pool is saturated and releases them by priority as slots free up, instead of letting the backlog form in SGLang's queues. The overlay defines three tiers and queues new requests once the pool holds ready replicas × 128 in flight (512 with 4 replicas). How it works and why each value was chosen are in [Flow control overlay](./router/README.md#flow-control-overlay).
-
-| `x-llm-d-inference-objective` | Priority |
-| --- | --- |
-| `premium` | 100 |
-| `standard`, or no header | 0 |
-| `best-effort` | -10 |
-
-1. Install the `InferenceObjective` CRD from the llm-d-router v1.0.0 release (cluster-scoped, adds resource types only):
-
-   ```bash
-   kubectl apply -f https://github.com/llm-d/llm-d-router/releases/download/v1.0.0/manifests.yaml
-   ```
-
-2. Re-run [Deploy](#deploy) step 3 with the overlay added last:
-
-   ```bash
-   helm upgrade --install dsv4flash-router oci://ghcr.io/llm-d/charts/llm-d-router-standalone \
-     --version v1.0.0 -n $NS \
-     -f router/upstream/base.values.yaml \
-     -f router/upstream/optimized-baseline.values.yaml \
-     -f router/values.yaml \
-     -f router/flow-control.values.yaml
-   ```
-
-3. Check that it is on, and send a premium request for tenant `tenant-a`:
-
-   ```bash
-   kubectl -n $NS logs deploy/dsv4flash-router-epp -c epp | grep 'Initializing Flow Control layer'
-   kubectl -n $NS get inferenceobjectives    # premium, standard, best-effort
-
-   kubectl -n $NS port-forward svc/dsv4flash-router-epp 8080:80 &   # again: the upgrade replaced the EPP pod
-   curl -s localhost:8080/v1/chat/completions -H 'Content-Type: application/json' \
-     -H 'x-llm-d-inference-objective: premium' -H 'x-llm-d-inference-fairness-id: tenant-a' \
-     -d '{"model": "deepseek-ai/DeepSeek-V4-Flash-0731", "messages": [{"role": "user", "content": "Hi"}], "max_tokens": 16}'
-   ```
-
-Requests queue only above 512 in flight (4 replicas × 128). To see priority in effect, follow [Verifying flow control](./router/README.md#verifying-flow-control), and start it before step 1: its baseline run needs flow control off. To turn flow control off, re-run [Deploy](#deploy) step 3 as written, without the overlay.
-
-## Scaling (Optional)
-
-`helm upgrade dsv4flash-sglang ./modelserver -n $NS --reuse-values --set replicas=N`. Pods join or leave the pool by readiness, with no router change. Prefer this over `kubectl scale`, which the next `helm upgrade` resets.
 
 ## Known limitations
 

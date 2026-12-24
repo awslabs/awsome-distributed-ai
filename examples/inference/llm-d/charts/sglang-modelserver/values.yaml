@@ -1,0 +1,42 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+#
+# SGLang model servers for llm-d. Derived from llm-d v1.0.0
+# guides/optimized-baseline/modelserver/gpu/sglang (base recipe + patch-sglang.yaml).
+# The InferencePool created by the router chart selects these pods by the llm-d.ai/guide
+# label, and only Ready pods are routed to. Each recipe sets the model-specific values in its
+# own modelserver.values.yaml.
+
+# Required: node-local NVMe holding <nvmeHostPath>/huggingface/hub (staged by
+# examples/inference/sglang/download-model.sh); /opt/dlami/nvme on HyperPod, /mnt/k8s-disks/0
+# on self-managed EKS. The JIT caches go to <nvmeHostPath>/sglang-jit-cache.
+nvmeHostPath: ""
+
+# Required: InferencePool selector label value; must match router.modelServers.matchLabels
+# in the recipe's router/values.yaml
+guide: ""
+
+image: docker.io/lmsysorg/sglang:v0.5.22
+model: ""                       # required: Hugging Face model ID, also the served model name
+replicas: 1
+tp: 1                           # GPUs per replica
+
+# Node instance types the pods may run on (node.kubernetes.io/instance-type). EKS managed
+# nodegroups label the bare EC2 type, HyperPod the ml.-prefixed one.
+instanceTypes: []
+
+# SGLang flags besides --model-path/--served-model-name/--host/--port/--tp.
+# Keep --enable-metrics: EPP scrapes /metrics for load and page size.
+engineArgs:
+- --enable-metrics
+
+resources:
+  requests: {}
+  limits: {}                    # nvidia.com/gpu is set from tp
+
+# Optional benchmark client: an idle pod on the SGLang image, for running
+# python3 -m sglang.benchmark.serving with kubectl exec. Requests no GPU. HF_HOME points at
+# <nvmeHostPath>/huggingface, so the tokenizer comes from the staged weights.
+bench:
+  enabled: false
+  resources: {requests: {cpu: "8", memory: 32Gi}}

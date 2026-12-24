@@ -10,18 +10,18 @@ metadata:
   name: {{ .Release.Name }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "dsv4flash.labels" . | nindent 4 }}
+    {{- include "sglang-modelserver.labels" . | nindent 4 }}
 spec:
   replicas: {{ .Values.replicas }}
   strategy: {type: Recreate}            # GPUs are fully allocated; avoid surge pods stuck Pending
-  progressDeadlineSeconds: 2700         # cold start ~12 min; above the startupProbe's 60 s + 40 min
+  progressDeadlineSeconds: 2700         # DeepSeek-V4-Flash cold start ~22 min on a fresh node; above the startupProbe's 60 s + 40 min
   selector:
     matchLabels:
-      {{- include "dsv4flash.labels" . | nindent 6 }}
+      {{- include "sglang-modelserver.labels" . | nindent 6 }}
   template:
     metadata:
       labels:
-        {{- include "dsv4flash.labels" . | nindent 8 }}
+        {{- include "sglang-modelserver.labels" . | nindent 8 }}
         sglang-metrics: "true"          # scraped by the 'sglang' job of observability/prometheus-grafana/eks-managed-observability
         component: unified              # copied to the metrics; that stack's PD dashboard uses prefill|decode
       annotations:
@@ -30,7 +30,7 @@ spec:
         prometheus.io/path: /metrics
     spec:
       serviceAccountName: {{ .Release.Name }}
-      {{- include "dsv4flash.scheduling" . | nindent 6 }}
+      {{- include "sglang-modelserver.scheduling" . | nindent 6 }}
       terminationGracePeriodSeconds: 60
       containers:
       - name: modelserver
@@ -53,12 +53,12 @@ spec:
         - {name: modelserver, containerPort: 8000, protocol: TCP}
         resources:
           requests:
-            {{- toYaml .Values.resources.requests | nindent 12 }}
+            {{- with .Values.resources.requests }}{{ toYaml . | nindent 12 }}{{ end }}
             nvidia.com/gpu: {{ .Values.tp }}
           limits:
-            {{- toYaml .Values.resources.limits | nindent 12 }}
+            {{- with .Values.resources.limits }}{{ toYaml . | nindent 12 }}{{ end }}
             nvidia.com/gpu: {{ .Values.tp }}
-        startupProbe:                   # cold start ~12 min (weights ~5 min + CUDA graphs ~6 min)
+        startupProbe:                   # DeepSeek-V4-Flash on B200: cold start ~22 min on a fresh node (image pull, weights, empty JIT cache, CUDA graphs)
           httpGet: {path: /ready, port: modelserver}   # 503 until SGLang's warmup finishes; /v1/models answers earlier
           initialDelaySeconds: 60
           periodSeconds: 30
@@ -82,6 +82,6 @@ spec:
       - name: dshm
         emptyDir: {medium: Memory, sizeLimit: 20Gi}
       - name: models
-        hostPath: {path: {{ include "dsv4flash.nvmeHostPath" . | quote }}, type: Directory}
+        hostPath: {path: {{ include "sglang-modelserver.nvmeHostPath" . | quote }}, type: Directory}
       - name: cache
-        hostPath: {path: {{ printf "%s/sglang-jit-cache" (include "dsv4flash.nvmeHostPath" .) | quote }}, type: DirectoryOrCreate}
+        hostPath: {path: {{ printf "%s/sglang-jit-cache" (include "sglang-modelserver.nvmeHostPath" .) | quote }}, type: DirectoryOrCreate}

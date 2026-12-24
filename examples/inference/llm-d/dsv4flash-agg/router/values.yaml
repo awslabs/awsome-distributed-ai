@@ -2,27 +2,19 @@
 # SPDX-License-Identifier: MIT-0
 #
 # llm-d-router-standalone v1.0.0 overrides for DeepSeek-V4-Flash-0731 on SGLang.
-# Layered LAST, after the two verbatim llm-d v1.0.0 files in upstream/ (see ../README.md).
+# Layered LAST, after the two llm-d v1.0.0 values files passed by URL (see ../README.md#deploy).
 # Changes vs the optimized-baseline guide: SGLang engine type + this sample's pod labels;
-# EPP log level v=1; affinity filter calibrated for DSV4-Flash TP2 on B200; EPP /metrics
-# served without auth for the llmd-epp scrape job, with pprof turned off on that listener.
+# EPP log level v=1; affinity filter calibrated for DSV4-Flash TP2 on B200.
 router:
   modelServers:
     type: sglang
     targetPorts:
     - number: 8000
     matchLabels:
-      llm-d.ai/guide: dsv4flash          # must match guide in ../modelserver/values.yaml
-  monitoring:
-    prometheus:
-      auth:
-        # Chart passes --metrics-endpoint-auth=false to EPP, so the llmd-epp scrape job of
-        # observability/prometheus-grafana/eks-managed-observability needs no token.
-        enabled: false
+      llm-d.ai/guide: dsv4flash          # must match guide in ../modelserver.values.yaml
   epp:
     flags:
       v: 1
-      enable-pprof: false               # metrics auth is off, so keep pprof off the unauthenticated :9090 listener
     # EPP and the Envoy sidecar request 4 CPU each. Tolerating the GPU taint lets them land on
     # the GPU node when the system nodes are too small (verified with m5.large system nodes);
     # drop this if your system nodes have the room.
