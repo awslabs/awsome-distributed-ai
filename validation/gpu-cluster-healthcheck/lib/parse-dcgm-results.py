@@ -184,8 +184,19 @@ def classify_results(dcgm_data: dict, diag_level: int) -> dict:
         summary = test.get("test_summary", {})
         entries = test.get("results", [])
         test_name = test.get("name", "unknown")
+        # dcgmi reports an error of the test itself (for example an internal
+        # DCGM error) once, on test_summary, and marks every entity "Fail"
+        # without a warning of its own.
+        summary_rated = bool(summary) and any(
+            isinstance(w, dict) and "error_severity" in w
+            for w in _warning_entries(summary))
         for entry in entries:
             status, level = classify_entry(entry)
+            # Such an entity failure takes the severity DCGM gave the summary
+            # warning rather than an invented ISOLATE.
+            if (status == "FAIL" and summary_rated and not entry.get("warnings")
+                    and not entry.get("warning") and not entry.get("warning_level")):
+                level = classify_entry(summary)[1]
             levels.append(level)
             states.append(status)
             gpu_id = entry.get("gpu_id", entry.get("gpuId", entry.get("entity_id", "N/A")))
