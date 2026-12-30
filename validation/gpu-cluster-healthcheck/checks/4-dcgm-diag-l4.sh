@@ -16,7 +16,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/../lib/common.sh"
 
 CHECK_NAME="4-dcgm-diag-l4"
-DCGM_L4_TIMEOUT="${DCGM_L4_TIMEOUT:-9000}"  # 2.5 hours default timeout
+# DCGM_L4_TIMEOUT: see "Check Time Limits" in lib/common.sh
 
 # Services that hold GPU resources and may interfere with L4 diagnostics.
 # Note: nv-fabricmanager manages NVSwitch fabric and is NOT telemetry --

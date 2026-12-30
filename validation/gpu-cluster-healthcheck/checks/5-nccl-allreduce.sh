@@ -20,9 +20,7 @@ CHECK_NAME="5-nccl-allreduce"
 NCCL_CONTAINER="${NCCL_CONTAINER:-docker://public.ecr.aws#hpc-cloud/nccl-tests:cuda13.0.2-efa1.48.0-ofiv1.19.0-ncclv2.30.4-1-testsv2.18.3}"
 # NCCL_TESTS_BIN overrides the executable in either the container or host.
 NCCL_MPI="${NCCL_MPI:-pmix}"
-NCCL_TIMEOUT="${NCCL_TIMEOUT:-1800}"  # 30-minute timeout
-NCCL_ISOLATION_TESTS="${NCCL_ISOLATION_TESTS:-0}"
-NCCL_ISOLATION_TIMEOUT="${NCCL_ISOLATION_TIMEOUT:-600}"  # 10-minute timeout per isolation sub-test
+# NCCL_TIMEOUT, NCCL_ISOLATION_TESTS, NCCL_ISOLATION_TIMEOUT: see "Check Time Limits" in lib/common.sh
 
 # Minimum expected bus bandwidth (GB/s) per instance type.
 # These are conservative defaults; override with NCCL_MIN_BUS_BW env var

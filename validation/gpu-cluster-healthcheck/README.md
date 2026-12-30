@@ -132,6 +132,18 @@ All check results are classified into four severity levels that map directly to 
 | **RESET** | GPU-level error, recoverable without replacement | Reboot the instance. A GPU-level reset (`nvidia-smi --gpu-reset`) requires all GPU processes stopped and does not recover all fault states, so an instance reboot is the reliable path |
 | **MONITOR** | Minor anomaly, not service-affecting | Keep in service, flag for review |
 
+### Time limits
+
+Two limits apply to a check. Checks 1, 4 and 5 limit their own long-running command, and report `RESET` with the name of the command that timed out:
+
+| Check | Own limit | Default |
+|-------|-----------|---------|
+| 1, DCGM L2 | `DCGM_TIMEOUT` | 900 s |
+| 4, DCGM L4 | `DCGM_L4_TIMEOUT` | 9000 s |
+| 5, NCCL all_reduce | `NCCL_TIMEOUT`, plus two times `NCCL_ISOLATION_TIMEOUT` with `NCCL_ISOLATION_TESTS=1` | 1800 s, 600 s |
+
+The orchestrator (`gpu-healthcheck.sh`) also stops a check that runs too long, so that a hung check does not hold up the rest of the suite. Its limit is the check's own limit plus `CHECK_TIMEOUT_MARGIN` (default 300 s, must be above 0) and at least 900 s, or 900 s for a check without a limit of its own. Raising `DCGM_L4_TIMEOUT` therefore raises both, and an own limit of 0 (no limit) leaves the orchestrator without one too. The own limits take the forms `timeout` accepts (`9000`, `9000s`, `150m`, `2.5h`); an own limit `timeout` would reject leaves the orchestrator at 900 s, with a warning. `--timeout <seconds>`, or `CHECK_TIMEOUT`, sets one limit for every check instead; it must then exceed the own limit of every check that runs.
+
 ## Instance Profiles
 
 The file `instance-profiles.conf` defines expected hardware counts per instance type. Check scripts use an exported `INSTANCE_TYPE`, otherwise auto-detect via Nitro DMI, IMDS, or `ec2-metadata`, and look up the expected configuration. Use the physical host instance type, not an allocation size.
@@ -491,6 +503,7 @@ The guiding principle is **replace, don't repair**. On AWS, the primary remediat
 
 - L2 can take up to 10.5 minutes on 8-GPU instances -- set `DCGM_TIMEOUT` accordingly
 - L4 can take up to 2.25 hours -- set `DCGM_L4_TIMEOUT` accordingly
+- With `--timeout` or `CHECK_TIMEOUT` set, that one limit applies to every check and must exceed these, see [Time limits](#time-limits)
 - Verify `nv-hostengine` did not crash: `pgrep nv-hostengine`
 
 ### nv-hostengine won't start
