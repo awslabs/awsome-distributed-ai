@@ -179,7 +179,7 @@ check_timeout() {
         return
     fi
     if ! own="$(check_time_limit "$1")"; then
-        log_warn "Check $1: its own time limit is not a whole number of seconds, minutes, hours or days -- using ${DEFAULT_CHECK_TIMEOUT}s"
+        log_warn "Check $1: its own time limit is not a duration timeout(1) accepts -- using ${DEFAULT_CHECK_TIMEOUT}s"
         echo "${DEFAULT_CHECK_TIMEOUT}"
     elif [[ -z "${own}" ]]; then
         echo "${DEFAULT_CHECK_TIMEOUT}"

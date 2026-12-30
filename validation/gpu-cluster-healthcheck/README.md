@@ -142,7 +142,7 @@ Two limits apply to a check. Checks 1, 4 and 5 limit their own long-running comm
 | 4, DCGM L4 | `DCGM_L4_TIMEOUT` | 9000 s |
 | 5, NCCL all_reduce | `NCCL_TIMEOUT`, plus two times `NCCL_ISOLATION_TIMEOUT` with `NCCL_ISOLATION_TESTS=1` | 1800 s, 600 s |
 
-The orchestrator (`gpu-healthcheck.sh`) also stops a check that runs too long, so that a hung check does not hold up the rest of the suite. Its limit is the check's own limit plus `CHECK_TIMEOUT_MARGIN` (default 300 s, must be above 0) and at least 900 s, or 900 s for a check without a limit of its own. Raising `DCGM_L4_TIMEOUT` therefore raises both, and an own limit of 0 (no limit) leaves the orchestrator without one too. The own limits take the forms `timeout` accepts with a whole number: `9000`, `9000s`, `150m`, `3h`. `--timeout <seconds>`, or `CHECK_TIMEOUT`, sets one limit for every check instead; it must then exceed the own limit of every check that runs.
+The orchestrator (`gpu-healthcheck.sh`) also stops a check that runs too long, so that a hung check does not hold up the rest of the suite. Its limit is the check's own limit plus `CHECK_TIMEOUT_MARGIN` (default 300 s, must be above 0) and at least 900 s, or 900 s for a check without a limit of its own. Raising `DCGM_L4_TIMEOUT` therefore raises both, and an own limit of 0 (no limit) leaves the orchestrator without one too. The own limits take the forms `timeout` accepts (`9000`, `9000s`, `150m`, `2.5h`); an own limit `timeout` would reject leaves the orchestrator at 900 s, with a warning. `--timeout <seconds>`, or `CHECK_TIMEOUT`, sets one limit for every check instead; it must then exceed the own limit of every check that runs.
 
 ## Instance Profiles
 

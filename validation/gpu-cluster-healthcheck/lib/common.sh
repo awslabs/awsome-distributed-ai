@@ -327,17 +327,16 @@ NCCL_TIMEOUT="${NCCL_TIMEOUT:-1800}"                     # Check 5: the all_redu
 NCCL_ISOLATION_TESTS="${NCCL_ISOLATION_TESTS:-0}"        # Check 5: run the isolation sub-tests
 NCCL_ISOLATION_TIMEOUT="${NCCL_ISOLATION_TIMEOUT:-600}"  # Check 5: each isolation sub-test
 
-# Print a timeout(1) duration in whole seconds. Accepts an integer with an
-# optional s, m, h or d suffix; fails for anything else, such as a fraction.
+# Print a timeout(1) duration in seconds, rounded up to a whole second.
+# Accepts a number, with or without a fraction, and an optional s, m, h or d
+# suffix (9000, 9000s, 150m, 2.5h); fails for anything timeout(1) rejects.
 duration_seconds() {
-    [[ "$1" =~ ^([0-9]+)([smhd]?)$ ]] || return 1
-    local n=$(( 10#${BASH_REMATCH[1]} ))
-    case "${BASH_REMATCH[2]}" in
-        m) n=$(( n * 60 )) ;;
-        h) n=$(( n * 3600 )) ;;
-        d) n=$(( n * 86400 )) ;;
-    esac
-    echo "${n}"
+    [[ "$1" =~ ^([0-9]+(\.[0-9]*)?|\.[0-9]+)([smhd]?)$ ]] || return 1
+    awk -v n="${BASH_REMATCH[1]}" -v unit="${BASH_REMATCH[3]}" 'BEGIN {
+        s = n * (unit == "m" ? 60 : unit == "h" ? 3600 : unit == "d" ? 86400 : 1)
+        whole = int(s)
+        print (whole < s ? whole + 1 : whole)
+    }'
 }
 
 # Print the longest time, in seconds, that check $1 limits its own commands

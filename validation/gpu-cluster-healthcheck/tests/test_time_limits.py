@@ -71,7 +71,8 @@ class OrchestratorTimeLimitTests(unittest.TestCase):
         self.assertEqual(limit, 900, output)
 
     def test_durations_take_the_forms_timeout_accepts(self):
-        for value, expected in (('150m', 9300), ('9000s', 9300), ('3h', 11100), ('0900', 1200)):
+        for value, expected in (('150m', 9300), ('9000s', 9300), ('3h', 11100), ('0900', 1200),
+                                ('2.5h', 9300), ('8999.5', 9300)):
             _, limit, output = self.run_check(4, DCGM_L4_TIMEOUT=value)
             self.assertEqual(limit, expected, f'{value}: {output}')
 
@@ -80,9 +81,9 @@ class OrchestratorTimeLimitTests(unittest.TestCase):
         self.assertEqual(limit, 0, output)
 
     def test_an_own_limit_it_cannot_read_falls_back_to_900_s(self):
-        _, limit, output = self.run_check(4, DCGM_L4_TIMEOUT='2.5h')
+        _, limit, output = self.run_check(4, DCGM_L4_TIMEOUT='2,5h')
         self.assertEqual(limit, 900, output)
-        self.assertIn('not a whole number', output)
+        self.assertIn('not a duration', output)
 
     def test_check_5_counts_the_isolation_sub_tests(self):
         _, limit, output = self.run_check(5, NCCL_TIMEOUT='1000', NCCL_ISOLATION_TESTS='1',
