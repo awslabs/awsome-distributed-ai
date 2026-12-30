@@ -18,7 +18,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/../lib/common.sh"
 
 CHECK_NAME="1-dcgm-diag-l2"
-DCGM_TIMEOUT="${DCGM_TIMEOUT:-900}"  # 15-minute default timeout
+# DCGM_TIMEOUT: see "Check Time Limits" in lib/common.sh
 
 run_check() {
     init_check "${CHECK_NAME}"

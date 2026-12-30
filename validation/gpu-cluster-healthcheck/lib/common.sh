@@ -317,6 +317,54 @@ run_with_timeout() {
     timeout "${timeout_secs}" "$@"
 }
 
+# ─── Check Time Limits ──────────────────────────────────────────────────────
+# The limits the checks put on their own long-running commands, defined once
+# so that the orchestrator can give each check more time than the check gives
+# itself (see check_time_limit and the orchestrator's check_timeout).
+DCGM_TIMEOUT="${DCGM_TIMEOUT:-900}"                      # Check 1: dcgmi diag -r 2
+DCGM_L4_TIMEOUT="${DCGM_L4_TIMEOUT:-9000}"               # Check 4: dcgmi diag -r 4
+NCCL_TIMEOUT="${NCCL_TIMEOUT:-1800}"                     # Check 5: the all_reduce test
+NCCL_ISOLATION_TESTS="${NCCL_ISOLATION_TESTS:-0}"        # Check 5: run the isolation sub-tests
+NCCL_ISOLATION_TIMEOUT="${NCCL_ISOLATION_TIMEOUT:-600}"  # Check 5: each isolation sub-test
+
+# Print a timeout(1) duration in whole seconds. Accepts an integer with an
+# optional s, m, h or d suffix; fails for anything else, such as a fraction.
+duration_seconds() {
+    [[ "$1" =~ ^([0-9]+)([smhd]?)$ ]] || return 1
+    local n=$(( 10#${BASH_REMATCH[1]} ))
+    case "${BASH_REMATCH[2]}" in
+        m) n=$(( n * 60 )) ;;
+        h) n=$(( n * 3600 )) ;;
+        d) n=$(( n * 86400 )) ;;
+    esac
+    echo "${n}"
+}
+
+# Print the longest time, in seconds, that check $1 limits its own commands
+# to: 0 when a limit is 0 (timeout(1) then sets none), nothing for a check
+# without such a limit, and a failure for a limit duration_seconds rejects.
+# Check 5 runs at most two isolation sub-tests (NVLink-only and EFA-only)
+# before the all_reduce test.
+check_time_limit() {
+    local total part
+    case "$1" in
+        1) duration_seconds "${DCGM_TIMEOUT}" ;;
+        4) duration_seconds "${DCGM_L4_TIMEOUT}" ;;
+        5)
+            total="$(duration_seconds "${NCCL_TIMEOUT}")" || return 1
+            if [[ "${NCCL_ISOLATION_TESTS}" == "1" ]]; then
+                part="$(duration_seconds "${NCCL_ISOLATION_TIMEOUT}")" || return 1
+                if (( total == 0 || part == 0 )); then
+                    total=0
+                else
+                    total=$(( total + 2 * part ))
+                fi
+            fi
+            echo "${total}"
+            ;;
+    esac
+}
+
 # ─── Environment Detection ─────────────────────────────────────────────────
 # True only where systemctl reaches a systemd: the manager must answer with
 # its version. A container image can ship the binary without a systemd; with

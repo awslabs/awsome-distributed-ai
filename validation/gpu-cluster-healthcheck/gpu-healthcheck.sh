@@ -52,7 +52,9 @@ SUITE=""
 SINGLE_CHECK=""
 PROLOG_MODE=0
 EXCLUSIVE_CONFIRMED=0
-CHECK_TIMEOUT="${CHECK_TIMEOUT:-900}"  # 15-minute default per-check timeout
+CHECK_TIMEOUT="${CHECK_TIMEOUT:-}"  # Set (or --timeout): one limit for every check
+CHECK_TIMEOUT_MARGIN="${CHECK_TIMEOUT_MARGIN:-300}"  # Added to a check's own limit
+DEFAULT_CHECK_TIMEOUT=900  # For a check without a limit of its own
 
 # ─── Usage ───────────────────────────────────────────────────────────────────
 usage() {
@@ -67,7 +69,9 @@ Options:
   --prolog                         Prolog mode: checks 0-2, fail-fast with non-zero exit
   --exclusive                      Confirm exclusive node access (required for intensive)
   --results-dir <path>             Output directory (default: /tmp/gpu-healthcheck-<ts>)
-  --timeout <seconds>              Per-check timeout (default: ${CHECK_TIMEOUT})
+  --timeout <seconds>              One time limit for every check (default: a check's
+                                   own limit plus ${CHECK_TIMEOUT_MARGIN}s and at least ${DEFAULT_CHECK_TIMEOUT}s,
+                                   see "Time limits" in the README)
   --json                           Output results as JSON
   --dry-run                        Print commands without executing
   -v, --verbose                    Verbose output
@@ -162,6 +166,31 @@ resolve_check() {
     return 1
 }
 
+# ─── Time limit of a check ──────────────────────────────────────────────────
+# An explicit CHECK_TIMEOUT or --timeout applies to every check. Otherwise a
+# check that limits its own commands gets that limit plus CHECK_TIMEOUT_MARGIN,
+# and never less than DEFAULT_CHECK_TIMEOUT, so that its own timeout fires
+# first and reports what timed out. A check whose own limit is 0 (none) gets
+# none either.
+check_timeout() {
+    local own
+    if [[ -n "${CHECK_TIMEOUT}" ]]; then
+        echo "${CHECK_TIMEOUT}"
+        return
+    fi
+    if ! own="$(check_time_limit "$1")"; then
+        log_warn "Check $1: its own time limit is not a whole number of seconds, minutes, hours or days -- using ${DEFAULT_CHECK_TIMEOUT}s"
+        echo "${DEFAULT_CHECK_TIMEOUT}"
+    elif [[ -z "${own}" ]]; then
+        echo "${DEFAULT_CHECK_TIMEOUT}"
+    elif (( own == 0 )); then
+        echo 0
+    else
+        own=$(( own + 10#${CHECK_TIMEOUT_MARGIN} ))
+        echo $(( own > DEFAULT_CHECK_TIMEOUT ? own : DEFAULT_CHECK_TIMEOUT ))
+    fi
+}
+
 # ─── Run a single check ─────────────────────────────────────────────────────
 run_single_check() {
     local check_num="$1"
@@ -186,10 +215,13 @@ run_single_check() {
     if [[ "${DRY_RUN}" == "1" ]]; then
         bash "${script}" --dry-run || check_exit=$?
     else
-        timeout "${CHECK_TIMEOUT}" bash "${script}" || check_exit=$?
+        local limit
+        limit="$(check_timeout "${check_num}")"
+        log_verbose "Check ${check_num} time limit: ${limit}s"
+        timeout "${limit}" bash "${script}" || check_exit=$?
 
         if [[ ${check_exit} -eq 124 ]]; then
-            check_fail "${name}" "Check timed out after ${CHECK_TIMEOUT}s" "RESET"
+            check_fail "${name}" "Check timed out after ${limit}s" "RESET"
             return 1
         fi
     fi
@@ -279,6 +311,11 @@ ENDJSON
 # ─── Main ────────────────────────────────────────────────────────────────────
 main() {
     parse_args "$@"
+
+    if [[ ! "${CHECK_TIMEOUT_MARGIN}" =~ ^[0-9]+$ ]] || (( 10#${CHECK_TIMEOUT_MARGIN} == 0 )); then
+        log_error "CHECK_TIMEOUT_MARGIN must be a whole number of seconds above 0: '${CHECK_TIMEOUT_MARGIN}'"
+        exit 1
+    fi
 
     # Initialize
     ensure_results_dir
